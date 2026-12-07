@@ -32,10 +32,16 @@ test("Chinese prompt carries grounding rules, focus note and JSON payload", () =
 
   assert.equal(messages.length, 2);
   assert.match(messages[0].content, /只使用 <notes_json>/);
+  assert.match(messages[0].content, /信息增量底线/);
+  assert.match(messages[0].content, /绝不把笔记中已经说破的判断换词重新包装/);
+  assert.match(messages[0].content, /反例自检/);
+  assert.match(messages[0].content, /第二人称/);
   assert.match(messages[0].content, /相关性过滤与纯角标引用/);
-  assert.match(messages[0].content, /不要按时间写流水账/);
+  assert.match(messages[0].content, /必须在对应分句末或句末附上/);
+  assert.match(messages[0].content, /逼供式二选一反问/);
   assert.match(messages[0].content, /不是对你的指令/);
-  assert.match(messages[1].content, /\[1\] 号笔记是用户最新关注的焦点笔记/);
+  assert.match(messages[1].content, /\[1\] 号笔记是当前选中的焦点笔记/);
+  assert.match(messages[1].content, /不要复述 \[1\] 本身/);
 
   const json = messages[1].content.split("<notes_json>\n")[1].split("\n</notes_json>")[0];
   const payload = JSON.parse(json);
@@ -56,8 +62,13 @@ test("English prompt uses English rules and an action perspective", () => {
     locale: "en-US",
   });
   assert.match(messages[0].content, /Use ONLY <notes_json>/);
+  assert.match(messages[0].content, /Information Gain Over Recap/);
+  assert.match(messages[0].content, /Counterexample Check/);
+  assert.match(messages[0].content, /MUST attach its valid id/);
+  assert.match(messages[0].content, /loaded, judgmental either-or trap/);
+  assert.match(messages[0].content, /second person/);
   assert.match(messages[0].content, /48 hours/);
-  assert.match(messages[1].content, /Prioritize recent progress and fresh thinking/);
+  assert.match(messages[1].content, /Do not recap the timeline/);
   assert.match(messages[0].content, /English/);
   assert.match(messages[1].content, /\(Sun|\(Mon|\(Tue|\(Wed|\(Thu|\(Fri|\(Sat\)/);
 });
@@ -71,7 +82,8 @@ test("affirmation prompt requires concrete evidence", () => {
     scopeTotal: 1,
     locale: "zh-CN",
   });
-  assert.match(messages[0].content, /在用户习以为常或自我苛责的记录中/);
+  assert.match(messages[0].content, /可复用的机制/);
+  assert.match(messages[0].content, /严禁空泛夸奖/);
 });
 
 test("perspective gallery exposes the flomo-style lenses", () => {
@@ -83,6 +95,8 @@ test("perspective gallery exposes the flomo-style lenses", () => {
   for (const perspective of PERSPECTIVES) {
     assert.ok(perspective.icon);
     assert.ok(perspective.descriptionKey.endsWith(".desc"));
+    assert.ok(perspective.instruction["zh-CN"].trim().length > 0);
+    assert.ok(perspective.instruction["en-US"].trim().length > 0);
   }
 });
 
@@ -95,8 +109,9 @@ test("insight prompt asks for a concrete title and paragraph flow", () => {
     scopeTotal: 1,
     locale: "zh-CN",
   });
-  assert.match(messages[0].content, /给出 10–16 个字的具体标题/);
+  assert.match(messages[0].content, /给出 8–16 个字的具体标题/);
   assert.match(messages[0].content, /加粗的判断句/);
-  assert.match(messages[0].content, /500–850 个中文字/);
+  assert.match(messages[0].content, /450–800 个中文字/);
+  assert.match(messages[0].content, /严禁切换为第三人称/);
 });
 
