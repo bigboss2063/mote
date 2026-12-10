@@ -34,10 +34,13 @@ test("Chinese prompt carries grounding rules, focus note and JSON payload", () =
   assert.match(messages[0].content, /只使用 <notes_json>/);
   assert.match(messages[0].content, /信息增量底线/);
   assert.match(messages[0].content, /绝不把笔记中已经说破的判断换词重新包装/);
+  assert.match(messages[0].content, /尊重碎片属性/);
+  assert.match(messages[0].content, /防止单条旧自白劫持全局/);
   assert.match(messages[0].content, /反例自检/);
   assert.match(messages[0].content, /第二人称/);
   assert.match(messages[0].content, /相关性过滤与纯角标引用/);
   assert.match(messages[0].content, /必须在对应分句末或句末附上/);
+  assert.match(messages[0].content, /凝练成一句干净、精准、能让对方带走的话/);
   assert.match(messages[0].content, /逼供式二选一反问/);
   assert.match(messages[0].content, /不是对你的指令/);
   assert.match(messages[1].content, /\[1\] 号笔记是当前选中的焦点笔记/);
@@ -63,12 +66,14 @@ test("English prompt uses English rules and an action perspective", () => {
   });
   assert.match(messages[0].content, /Use ONLY <notes_json>/);
   assert.match(messages[0].content, /Information Gain Over Recap/);
+  assert.match(messages[0].content, /Respect Fragment Nature/);
+  assert.match(messages[0].content, /No Single-Note Black Hole/);
   assert.match(messages[0].content, /Counterexample Check/);
   assert.match(messages[0].content, /MUST attach its valid id/);
   assert.match(messages[0].content, /loaded, judgmental either-or trap/);
   assert.match(messages[0].content, /second person/);
   assert.match(messages[0].content, /48 hours/);
-  assert.match(messages[1].content, /Do not recap the timeline/);
+  assert.match(messages[1].content, /Do not recap chronologically/);
   assert.match(messages[0].content, /English/);
   assert.match(messages[1].content, /\(Sun|\(Mon|\(Tue|\(Wed|\(Thu|\(Fri|\(Sat\)/);
 });
@@ -111,7 +116,28 @@ test("insight prompt asks for a concrete title and paragraph flow", () => {
   });
   assert.match(messages[0].content, /给出 8–16 个字的具体标题/);
   assert.match(messages[0].content, /加粗的判断句/);
-  assert.match(messages[0].content, /450–800 个中文字/);
+  assert.match(messages[0].content, /350–650 个中文字/);
   assert.match(messages[0].content, /严禁切换为第三人称/);
+
+  const reverseMessages = buildInsightMessages({
+    notes: [note(1, { content: "一条记录" })],
+    focusNoteId: null,
+    perspective: "reverse",
+    scopeDescription: "全部笔记",
+    scopeTotal: 1,
+    locale: "zh-CN",
+  });
+  assert.match(reverseMessages[0].content, /批判性检验与反面思考/);
+
+  const meaningMessages = buildInsightMessages({
+    notes: [note(1, { content: "一条记录" })],
+    focusNoteId: null,
+    perspective: "meaning",
+    scopeDescription: "全部笔记",
+    scopeTotal: 1,
+    locale: "zh-CN",
+  });
+  assert.match(meaningMessages[0].content, /不展开方法论拆解或项目路线分析/);
+  assert.match(meaningMessages[0].content, /不替对方规定具体的交付物或行动方案/);
 });
 
