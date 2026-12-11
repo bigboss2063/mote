@@ -1,0 +1,110 @@
+# Mote Design System
+
+**Direction:** Swiss Archival Ledger (structure) + Warm Parchment & Highlighter Canary (palette).
+**Design Charter:** See [PRODUCT.md](./PRODUCT.md).
+
+---
+
+## 1. Visual Direction & Architectural Principles
+
+Mote pairs **editorial warm paper surfaces** with **structural Swiss hairline grids** so fleeting capture feels calm inside Obsidian while remaining unmistakable:
+
+1. **No Redundant Timestamp Filenames:** Entries are stored on disk as `YYYY-MM-DD HH.mm.md`, so the memo card omits the filename slug and leads directly with tabular time (`HH:mm`).
+2. **Swiss Archival Ledger Grid:** Desktop rows use a horizontal three-column ledger rhythm (`72px` time column | `minmax(0, 1fr)` content body | `136px` aside with backlinks, tags, and hover/focus actions) separated by crisp `1px` rules (`--memoria-border-subtle`) instead of stacked rounded outer cards.
+3. **Rule-First Sidebar Hierarchy:** The overview widget (Heatmap / Calendar / Buddy) and compact single-line stats strip sit unboxed above a `2px` hairline daily-goal meter. Navigation is chunked into 4 core views (`all`, `today`, `pinned`, `todo`), a collapsible `筛选` / `Filters` drawer, and collapsible `#tags`.
+4. **Contextual Topbar & Icon Parity:** The topbar mirrors the active filter's Lucide icon, title, and count; AI Insight, Year Panorama, Data Report, and More share uniform icon-button chrome in `.memoria-topbar-tools`.
+5. **Group Headers (`N 条` / `N`):** Day headers and the pinned group rule span full ledger width with left-aligned date/group labels and right-aligned tabular counts (`N 条` in `zh-CN`, `N` in `en-US`).
+
+---
+
+## 2. Color Tokens (WCAG AA >= 4.5:1)
+
+All semantic UI colors live in [`styles.css`](./styles.css) on `.memoria-root` and companion leaves (`.memoria-stats-view`, `.memoria-year-view`, `.memoria-insight-view`, `.memoria-modal`, etc.).
+
+### Light Mode (`.theme-light` — Warm Parchment & Highlighter Ink)
+
+| Semantic Token | Value | Role |
+|---|---|---|
+| `--memoria-surface-1` (`--memoria-slate-1`) | `#ffffff` | Primary feed & composer paper |
+| `--memoria-surface-2` (`--memoria-slate-2`) | `#f6f4ee` | Sidebar warm parchment, subtle row hover |
+| `--memoria-surface-3` (`--memoria-slate-3`) | `#f4f1ea` | Search input, callouts, proof-sheet blockquotes |
+| `--memoria-surface-4` (`--memoria-slate-4`) | `#ece8de` | Hover fill |
+| `--memoria-border-subtle` (`--memoria-slate-6`) | `#e8e4da` | Hairline row & section rules |
+| `--memoria-border` (`--memoria-slate-7`) | `#d8d2c5` | Control outlines |
+| `--memoria-text-1` (`--memoria-slate-12`) | `#181715` | Primary ink & headings |
+| `--memoria-text-2` (`--memoria-slate-11`) | `#524e46` | Secondary labels & metadata |
+| `--memoria-text-3` (`--memoria-slate-10`) | `#666158` | Muted counts & placeholders (AA compliant) |
+| `--memoria-accent-fill` | `#ffe169` | Highlighter Canary active nav / perspective fill |
+| `--memoria-accent-on-fill` | `#181715` | Foreground ink on Highlighter Canary fill |
+| `--memoria-ink-border` | `#181715` | Crisp 1px boundary on active Highlighter items & composer focus |
+| `--memoria-accent-solid` | `#181715` | Primary CTA background (`#ffffff` contrast via `--memoria-accent-contrast`) |
+| `--memoria-accent-text` | `#9a4608` | Readable warm amber text/link accent on parchment |
+| `--memoria-pin-bg` / `--memoria-pin-border` | `#fdfaf0` / `#ded5b8` | Pinned entry wash & rule |
+| `--memoria-heat-1..4` | `#fef08a`, `#fde047`, `#f59e0b`, `#b45309` | Amber heatmap scale (`--memoria-heat-4-contrast: #ffffff`) |
+| `--memoria-danger-text` / `--memoria-danger-solid` | `#ce2c31` / `#e5484d` | Destructive states |
+
+### Dark Mode (`.theme-dark` — Warm Charcoal & Amber Gold)
+
+| Semantic Token | Value | Role |
+|---|---|---|
+| `--memoria-surface-1` (`--memoria-slate-1`) | `#141412` | Primary workspace canvas |
+| `--memoria-surface-2` (`--memoria-slate-2`) | `#1a1916` | Sidebar charcoal parchment, subtle row hover |
+| `--memoria-surface-3` (`--memoria-slate-3`) | `#1e1d19` | Search input, callouts, proof-sheet blockquotes |
+| `--memoria-surface-4` (`--memoria-slate-4`) | `#24221d` | Hover fill |
+| `--memoria-border-subtle` (`--memoria-slate-6`) | `#282620` | Hairline row & section rules |
+| `--memoria-border` (`--memoria-slate-7`) | `#3a372f` | Control outlines |
+| `--memoria-text-1` (`--memoria-slate-12`) | `#f2efe8` | Warm alabaster primary text |
+| `--memoria-text-2` (`--memoria-slate-11`) | `#b8b2a4` | Secondary labels & metadata |
+| `--memoria-text-3` (`--memoria-slate-10`) | `#948e80` | Muted counts & placeholders (AA compliant) |
+| `--memoria-accent-fill` | `#332b13` | Deep amber active nav / perspective wash |
+| `--memoria-accent-on-fill` | `#fce068` | Bright canary foreground on active wash |
+| `--memoria-ink-border` | `#8a7846` | Brass 1px active border |
+| `--memoria-accent-solid` | `#f2c94c` | Primary CTA amber gold (`#141412` contrast via `--memoria-accent-contrast`) |
+| `--memoria-accent-text` | `#facc15` | High-contrast link & active text accent |
+| `--memoria-pin-bg` / `--memoria-pin-border` | `#1e1c14` / `#4a3f20` | Dark pinned entry wash & rule |
+| `--memoria-heat-1..4` | `#3c3315`, `#65511a`, `#a57e1f`, `#eab308` | Dark amber heatmap scale (`--memoria-heat-4-contrast: #141412`) |
+
+---
+
+## 3. Scale & Motion Discipline
+
+- **Typography Scale (3 core steps):**
+  - `--memoria-font-xs: 12px` (metadata, timestamps, tags, backlinks, stat labels)
+  - `--memoria-font-body: 14px` (entry body, navigation items, controls)
+  - `--memoria-font-title: 20px` (view titles, scaled KPI numerals `clamp(22px, 2.2vw, 28px)` in `.mstat-bignum-num`)
+  - Numerals across timestamps, stats, KPI tiles, and counts strictly use `font-variant-numeric: tabular-nums`.
+- **Border Radii (4 steps + pill):**
+  - `--memoria-radius-cell: 2px` (heatmap tiles, inline callouts/code markers)
+  - `--memoria-radius-xs: 4px` (buttons, tags, inline highlights)
+  - `--memoria-radius-control: 6px` (nav items, inputs, perspective cards)
+  - `--memoria-radius-container: 8px` (composer card, popovers, panels)
+  - `--memoria-radius-pill: 999px` (counts, filter chips)
+- **Elevation & Motion:**
+  - `--memoria-motion: 200ms ease-out` (opacity/color transitions only; no decorative motion).
+  - Shadows are directional with negative spread (`--memoria-focus-shadow`, `--memoria-shadow-popover`, `--memoria-shadow-modal`)—never zero-offset colored blur halos.
+  - Native crispness: custom `::selection` highlight (`--memoria-selection-bg`), warm `--memoria-caret`, and `scrollbar-width: thin`.
+
+---
+
+## 4. Component & Responsive Grammar
+
+- **Memo Card (`.memoria-card`):**
+  - Desktop (`> 820px`): CSS Grid `grid-template-columns: 72px minmax(0, 1fr) 136px`, separating time (`grid-column: 1`), Markdown body + image grid + collapse button (`grid-column: 2`), and backlink/tag/action stack (`grid-column: 3`).
+  - Narrow / Mobile (`@media (max-width: 820px)`, `@media (max-width: 680px)`, `.memoria-root.memoria-narrow-panel`): cleanly collapses to `flex-direction: column` with deterministic visual reading order (`1: time-col`, `2: body`, `3: img-grid`, `4: collapse-toggle`, `5: aside`), preserving always-visible touch actions.
+  - Blockquotes & Callouts: styled as warm proof-sheet slabs (`--memoria-surface-3`, `1px` top & bottom rules)—no heavy `3px` left border stripes.
+- **Data Report & Year Panorama:**
+  - `.mstat-overview` uses hairline-divided architectural KPI columns (`border-top: 1px solid var(--memoria-ink-border)`, vertical `--memoria-border-subtle` dividers), adapting cleanly into a hairline `2×2` grid below `680px` and in `.is-narrow-pane`.
+  - Both 365-day `.mstat-yh-cell` and `.memoria-year-day` share `--memoria-heat-1..4` with offset outline focus/selection rings.
+- **AI Insight:**
+  - Range controls and perspective selector stay clean un-tinted configuration surfaces until selected (`.is-active` uses `--memoria-accent-fill` + `--memoria-ink-border` + `--memoria-accent-on-fill`).
+
+---
+
+## 5. Preserved Test & Obsidian Invariants
+
+These invariants are enforced by the automated test suite in `tests/` and must remain intact in future edits:
+
+- `--memoria-input-min` remains `96px` on desktop and `56px` inside `@media (max-width: 680px)` on `.memoria-input` (`tests/input-autosize.test.mjs`).
+- `.memoria-input-toolbar` keeps `align-items: flex-start`; button sizes/clearance contracts in `.memoria-cancel-btn`, `.memoria-submit-btn`, `.memoria-edit-datetime`, `.memoria-insight-doc-foot`, `.is-mobile .memoria-insight-view .memoria-insight-body`, and `.memoria-insight-foot` remain intact (`tests/input-layout.test.mjs`).
+- `body.is-phone` initializes `--mote-mobile-navbar-clearance: 0px` and `--mote-mobile-navbar-fixed-clearance: 0px` (`tests/mobile-clearance.test.mjs`).
+- `card.addEventListener("dblclick", ...)` is bound directly on `.memoria-card` prior to child rendering (`tests/card-interaction.test.mjs`), and narrow-pane drawer classes (`.memoria-narrow-panel`) follow [`src/view.ts`](./src/view.ts) & [`tests/narrow-pane.test.mjs`](./tests/narrow-pane.test.mjs).

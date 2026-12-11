@@ -98,6 +98,9 @@ export class MemoriaView extends ItemView {
   private listEl!: HTMLElement;
   private sidebarEl!: HTMLElement;
   private sidebarToggleEl: HTMLButtonElement | null = null;
+  private contextIconEl: HTMLElement | null = null;
+  private contextTitleEl: HTMLElement | null = null;
+  private contextCountEl: HTMLElement | null = null;
   private insightBtnEl: HTMLButtonElement | null = null;
   private layoutObserver: ResizeObserver | null = null;
   private narrowSidebarLayout = false;
@@ -105,6 +108,7 @@ export class MemoriaView extends ItemView {
   private childComponent = new Component();
   /** v1.1.14: 改为按 settings.pageSize 初始化，不再硬编码 50 */
   private pageLimit: number;
+  private filtersExpanded = false;
   private tagsExpanded = false;
   private tagSuggest: TagSuggest | null = null;
   private quoteSuggest: QuoteSuggest | null = null;
@@ -270,6 +274,9 @@ export class MemoriaView extends ItemView {
     this.layoutObserver?.disconnect();
     this.layoutObserver = null;
     this.sidebarToggleEl = null;
+    this.contextIconEl = null;
+    this.contextTitleEl = null;
+    this.contextCountEl = null;
     this.workspaceLeafEl?.removeClass("memoria-workspace-leaf");
     this.workspaceLeafEl = null;
     this.disposeImagePicker();
@@ -303,12 +310,19 @@ export class MemoriaView extends ItemView {
     overlay.addEventListener("click", () => this.toggleSidebar(false));
     const main = shell.createDiv({ cls: "memoria-main" });
 
-    // 顶部 bar
+    // 顶部 bar（动态上下文标题 + 纯图标工具栏）
     const topBar = main.createDiv({ cls: "memoria-topbar" });
     const titleWrap = topBar.createDiv({ cls: "memoria-topbar-title" });
     const logoEl = titleWrap.createSpan({ cls: "memoria-logo" });
-    setIcon(logoEl, "feather");
-    titleWrap.createSpan({ cls: "memoria-brand", text: "Mote" });
+    setIcon(logoEl, "layout-grid");
+    const brandEl = titleWrap.createSpan({
+      cls: "memoria-brand",
+      text: t("sidebar.all"),
+    });
+    const countEl = titleWrap.createSpan({ cls: "memoria-topbar-count" });
+    this.contextIconEl = logoEl;
+    this.contextTitleEl = brandEl;
+    this.contextCountEl = countEl;
 
     const searchWrap = topBar.createDiv({ cls: "memoria-search-wrap" });
     const searchIcon = searchWrap.createDiv({ cls: "memoria-search-icon" });
@@ -2100,19 +2114,73 @@ export class MemoriaView extends ItemView {
       if (effectiveTags.length === 0) noTagCount++;
     }
 
-    const stats = this.sidebarEl.createDiv({ cls: "memoria-stats" });
-    this.renderStatItem(stats, memos.length.toString(), t("stats.memos"));
-    this.renderStatItem(stats, tagSet.size.toString(), t("stats.tags"));
-    this.renderStatItem(stats, daySet.size.toString(), t("stats.days"));
-    // v1.4.1: 视图切换按钮移到进度条右侧，此处不再创建
+    // 侧栏品牌头（桌面端收起按钮内嵌在此）
+    const sidebarHead = this.sidebarEl.createDiv({
+      cls: "memoria-sidebar-head",
+    });
+    const brand = sidebarHead.createDiv({ cls: "memoria-sidebar-brand" });
+    const brandMark = brand.createSpan({ cls: "memoria-sidebar-brand-mark" });
+    setIcon(brandMark, "feather");
+    brand.createSpan({ cls: "memoria-sidebar-brand-name", text: "Mote" });
+    const collapseBtn = sidebarHead.createEl("button", {
+      cls: "memoria-icon-btn memoria-sidebar-collapse-btn",
+      attr: {
+        "aria-label": t("sidebar.collapse"),
+        title: t("sidebar.collapse"),
+      },
+    });
+    setIcon(collapseBtn, "panel-left-close");
+    collapseBtn.addEventListener("click", () => {
+      if (this.isMobileSidebarLayout()) {
+        this.toggleSidebar(false);
+      } else {
+        this.toggleDesktopSidebar(true);
+      }
+    });
 
-    // 热力图 / 月历（可切换）
-    this.renderOverview(this.sidebarEl, memos);
+    // 开放式无嵌套框概览区：热力图/月历/宠物 + 单行统计 + 2px 进度线
+    const overviewZone = this.sidebarEl.createDiv({
+      cls: "memoria-overview-zone",
+    });
+    this.renderOverview(overviewZone, memos);
 
-    // v1.4.0: 每日打卡进度条（热力图/日历下方）
-    this.renderDailyGoal(this.sidebarEl, memos);
+    const statsStrip = overviewZone.createDiv({ cls: "memoria-stats-strip" });
+    statsStrip.createSpan({
+      cls: "memoria-stats-summary",
+      text: t("sidebar.statsSummary", {
+        memos: memos.length.toLocaleString(),
+        tags: tagSet.size,
+        days: daySet.size,
+      }),
+    });
+    const overviewBtn = statsStrip.createEl("button", {
+      cls: "memoria-icon-btn memoria-daily-goal-switch",
+      attr: {
+        "aria-label": t("toolbar.changeOverview"),
+        title: t("toolbar.changeOverview"),
+      },
+    });
+    setIcon(overviewBtn, "layout-grid");
+    overviewBtn.addEventListener("click", (evt) => {
+      const menu = new Menu();
+      for (const mode of ["heatmap", "calendar", "buddy"] as const) {
+        menu.addItem((item) =>
+          item
+            .setTitle(t(`overview.${mode}`))
+            .setChecked(this.overviewMode === mode)
+            .onClick(() => {
+              this.overviewMode = mode;
+              this.overviewModeOverridden = true;
+              this.renderSidebar();
+            })
+        );
+      }
+      menu.showAtMouseEvent(evt);
+    });
 
-    // 视图区
+    this.renderDailyGoal(overviewZone, memos);
+
+    // 视图区（工作记忆分块：4 个高频核心入口）
     this.sidebarEl.createDiv({
       cls: "memoria-sidebar-section",
       text: t("sidebar.section.views"),
@@ -2124,36 +2192,54 @@ export class MemoriaView extends ItemView {
       count?: number;
     }> = [
       { key: "all", icon: "layout-grid", text: t("sidebar.all"), count: memos.length },
-      { key: "pinned", icon: "pin", text: t("sidebar.pinned"), count: pinnedCount },
-      { key: "starred", icon: "star", text: t("sidebar.starred"), count: starredCount },
-      // v1.4.13: 加上条数显示，让侧栏所有视图入口右侧数字"对齐"，
-      //   视觉节奏统一；也能一眼看到今天 / 本周的活跃度
       { key: "today", icon: "calendar", text: t("sidebar.today"), count: todayCount },
-      { key: "week", icon: "calendar-days", text: t("sidebar.week"), count: weekCount },
-      // v1.5.0: 待办视图 —— 筛出含未完成 `- [ ]` 的 memo。
-      //   勾完所有 task 后这条自动从视图消失（借助 v1.4.x 的"勾选回写 md"闭环）
+      { key: "pinned", icon: "pin", text: t("sidebar.pinned"), count: pinnedCount },
       { key: "todo", icon: "check-square", text: t("sidebar.todo"), count: todoCount },
-      // v1.1.19: 合并每日回顾 + 随机回顾 → 统一"回顾"入口
-      //   默认先看"往年的今天"，没有时 empty 状态里再引导去"随机 5 条"
-      {
-        key: "on-this-day",
-        icon: "history",
-        text: t("sidebar.review"),
-        count: onThisDayCount,
-      },
     ];
     for (const p of presets) {
       this.renderNavItem(p.key, p.icon, p.text, p.count);
     }
 
-    // 检索式
-    this.sidebarEl.createDiv({
-      cls: "memoria-sidebar-section",
-      text: t("sidebar.section.search"),
+    // 次级筛选抽屉（默认收起，选中其中任意项时自动保持展开）
+    const secondaryFilters: Array<{
+      key: Filter["preset"];
+      icon: string;
+      text: string;
+      count: number;
+    }> = [
+      { key: "week", icon: "calendar-days", text: t("sidebar.week"), count: weekCount },
+      { key: "starred", icon: "star", text: t("sidebar.starred"), count: starredCount },
+      { key: "on-this-day", icon: "history", text: t("sidebar.review"), count: onThisDayCount },
+      { key: "no-tag", icon: "tag", text: t("sidebar.noTag"), count: noTagCount },
+      { key: "with-image", icon: "image", text: t("sidebar.withImage"), count: imageCount },
+      { key: "with-link", icon: "link", text: t("sidebar.withLink"), count: linkCount },
+    ];
+    const hasActiveSecondary =
+      !this.filter.tag &&
+      !this.filter.year &&
+      secondaryFilters.some((item) => item.key === this.filter.preset);
+    const filtersOpen = this.filtersExpanded || hasActiveSecondary;
+
+    const filterHead = this.sidebarEl.createDiv({
+      cls: "memoria-sidebar-section memoria-section-collapsible",
     });
-    this.renderNavItem("no-tag", "tag", t("sidebar.noTag"), noTagCount);
-    this.renderNavItem("with-image", "image", t("sidebar.withImage"), imageCount);
-    this.renderNavItem("with-link", "link", t("sidebar.withLink"), linkCount);
+    const filterArrow = filterHead.createSpan({ cls: "memoria-section-arrow" });
+    setIcon(filterArrow, filtersOpen ? "chevron-down" : "chevron-right");
+    filterHead.createSpan({ text: t("sidebar.section.search") });
+    filterHead.createSpan({
+      cls: "memoria-section-toggle-label",
+      text: filtersOpen ? t("sidebar.filtersCollapse") : t("sidebar.filtersExpand"),
+    });
+    filterHead.addEventListener("click", () => {
+      this.filtersExpanded = !this.filtersExpanded;
+      this.renderSidebar();
+    });
+    if (filtersOpen) {
+      const drawer = this.sidebarEl.createDiv({ cls: "memoria-filter-drawer" });
+      for (const item of secondaryFilters) {
+        this.renderNavItem(item.key, item.icon, item.text, item.count, drawer);
+      }
+    }
 
     // 年份（v2.3.0: 可在设置里隐藏，跨度长的用户右侧列表太长会有视觉干扰）
     const yearCount = new Map<string, number>();
@@ -2202,11 +2288,11 @@ export class MemoriaView extends ItemView {
         const sectionHead = this.sidebarEl.createDiv({
           cls: "memoria-sidebar-section memoria-section-collapsible",
         });
-        sectionHead.createSpan({
+        const tagArrow = sectionHead.createSpan({
           cls: "memoria-section-arrow",
-          text: this.tagsExpanded ? "▾" : "▸",
         });
-        sectionHead.createSpan({ text: ` ${t("sidebar.section.tags")} (${tagCount.size})` });
+        setIcon(tagArrow, this.tagsExpanded ? "chevron-down" : "chevron-right");
+        sectionHead.createSpan({ text: `${t("sidebar.section.tags")} (${tagCount.size})` });
         sectionHead.addEventListener("click", () => {
           this.tagsExpanded = !this.tagsExpanded;
           this.renderSidebar();
@@ -2223,11 +2309,12 @@ export class MemoriaView extends ItemView {
     key: Filter["preset"],
     icon: string,
     text: string,
-    count?: number
+    count?: number,
+    parent: HTMLElement = this.sidebarEl
   ): void {
     const isActive =
       this.filter.preset === key && !this.filter.tag && !this.filter.year;
-    const el = this.sidebarEl.createDiv({
+    const el = parent.createDiv({
       cls: "memoria-nav-item" + (isActive ? " active" : ""),
     });
     const iconEl = el.createDiv({ cls: "memoria-nav-icon" });
@@ -2248,17 +2335,7 @@ export class MemoriaView extends ItemView {
     });
   }
 
-  private renderStatItem(
-    parent: HTMLElement,
-    num: string,
-    label: string
-  ): void {
-    const item = parent.createDiv({ cls: "memoria-stat" });
-    item.createDiv({ cls: "memoria-stat-num", text: num });
-    item.createDiv({ cls: "memoria-stat-label", text: label });
-  }
-
-  /** 热力图 / 月历 / 宠物视图容器（v2.1.0 三态切换，按钮在统计条上） */
+  /** 热力图 / 月历 / 宠物视图容器（v2.1.0 三态切换） */
   private renderOverview(parent: HTMLElement, memos: Memo[]): void {
     const wrap = parent.createDiv({ cls: "memoria-overview" });
 
@@ -2494,7 +2571,7 @@ export class MemoriaView extends ItemView {
         })
       : t("list.dailyGoalDone", { goal, done: todayCount });
 
-    // 外层 row：进度条 + 右侧图标组
+    // 外层 row：2px 极简进度线
     const row = parent.createDiv({
       cls: `memoria-daily-goal-row${isDone ? " is-done" : ""}`,
     });
@@ -2518,32 +2595,6 @@ export class MemoriaView extends ItemView {
     const bar = barWrap.createDiv({ cls: "memoria-daily-goal-bar" });
     const fill = bar.createDiv({ cls: "memoria-daily-goal-fill" });
     fill.style.width = `${pct}%`;
-
-    const actions = row.createDiv({ cls: "memoria-daily-goal-actions" });
-    const overviewBtn = actions.createEl("button", {
-      cls: "memoria-icon-btn memoria-daily-goal-switch",
-      attr: {
-        "aria-label": t("toolbar.changeOverview"),
-        title: t("toolbar.changeOverview"),
-      },
-    });
-    setIcon(overviewBtn, "layout-grid");
-    overviewBtn.addEventListener("click", (evt) => {
-      const menu = new Menu();
-      for (const mode of ["heatmap", "calendar", "buddy"] as const) {
-        menu.addItem((item) =>
-          item
-            .setTitle(t(`overview.${mode}`))
-            .setChecked(this.overviewMode === mode)
-            .onClick(() => {
-              this.overviewMode = mode;
-              this.overviewModeOverridden = true;
-              this.renderSidebar();
-            })
-        );
-      }
-      menu.showAtMouseEvent(evt);
-    });
   }
 
   private renderHeatmap(parent: HTMLElement, memos: Memo[]): void {
@@ -3028,17 +3079,18 @@ export class MemoriaView extends ItemView {
     this.updateEditBanner();
 
     const memos = this.getFilteredMemos();
+    this.syncContextHeader(memos.length);
+    const backlinkCounts = this.getBacklinkCounts();
 
-    const meta = this.listEl.createDiv({ cls: "memoria-list-meta" });
-    meta.createDiv({
-      cls: "memoria-list-meta-left",
-      text: this.describeFilter(),
-    });
-
-    const metaRight = meta.createDiv({ cls: "memoria-list-meta-right" });
     const isReview =
       this.filter.preset === "random" || this.filter.preset === "on-this-day";
     if (isReview) {
+      const meta = this.listEl.createDiv({ cls: "memoria-list-meta" });
+      meta.createDiv({
+        cls: "memoria-list-meta-left",
+        text: this.describeFilter(),
+      });
+      const metaRight = meta.createDiv({ cls: "memoria-list-meta-right" });
       metaRight.createSpan({
         text: t("review.poolCount", { n: this.getReviewFilterPoolCount() }),
       });
@@ -3062,8 +3114,6 @@ export class MemoriaView extends ItemView {
         this.reviewFiltersOpen = !this.reviewFiltersOpen;
         this.renderList();
       });
-    } else {
-      metaRight.createSpan({ text: t("list.totalCount", { n: memos.length }) });
     }
     if (isReview && this.reviewFiltersOpen) {
       this.renderReviewToolbar(this.listEl);
@@ -3124,13 +3174,26 @@ export class MemoriaView extends ItemView {
       const pinHead = pinGroup.createDiv({
         cls: "memoria-day-head memoria-pin-head",
       });
-      const pinIcon = pinHead.createSpan({ cls: "memoria-pin-head-icon" });
+      const labelWrap = pinHead.createSpan({ cls: "memoria-day-head-label" });
+      const pinIcon = labelWrap.createSpan({ cls: "memoria-pin-head-icon" });
       setIcon(pinIcon, "pin");
-      pinHead.createSpan({ text: t("list.pinnedHead", { n: pinnedMemos.length }) });
-      for (const m of pinnedMemos) this.renderMemoCard(pinGroup, m);
+      labelWrap.createSpan({ text: t("sidebar.pinned") });
+      pinHead.createSpan({
+        cls: "memoria-day-head-count",
+        text: t("list.groupCount", { n: pinnedMemos.length }),
+      });
+      for (const m of pinnedMemos) {
+        this.renderMemoCard(pinGroup, m, backlinkCounts.get(m.file) ?? 0, false);
+      }
     }
 
-    // 2) 普通笔记按天分组
+    // 2) 普通笔记按天分组（先统计全量筛选结果中每天的总条数，保证分页时不失真）
+    const dayTotalMap = new Map<string, number>();
+    for (const m of memos) {
+      if (m.isPinned) continue;
+      dayTotalMap.set(m.date, (dayTotalMap.get(m.date) ?? 0) + 1);
+    }
+
     const groups = new Map<string, Memo[]>();
     for (const m of normalMemos) {
       const arr = groups.get(m.date) ?? [];
@@ -3156,8 +3219,14 @@ export class MemoriaView extends ItemView {
       let label = `${date} ${wd}`;
       if (date === todayStr) label = `${t("date.today")} ${wd}`;
       else if (date === yesterdayStr) label = `${t("date.yesterday")} ${wd}`;
-      head.setText(label);
-      for (const m of list) this.renderMemoCard(group, m);
+      head.createSpan({ cls: "memoria-day-head-label", text: label });
+      head.createSpan({
+        cls: "memoria-day-head-count",
+        text: t("list.groupCount", { n: dayTotalMap.get(date) ?? list.length }),
+      });
+      for (const m of list) {
+        this.renderMemoCard(group, m, backlinkCounts.get(m.file) ?? 0, true);
+      }
     }
 
     if (this.pageLimit < memos.length) {
@@ -3200,6 +3269,13 @@ export class MemoriaView extends ItemView {
     const slice = allMemos.slice(prevLimit, newLimit).filter((m) => !m.isPinned);
     if (slice.length === 0) return;
 
+    const backlinkCounts = this.getBacklinkCounts();
+    const dayTotalMap = new Map<string, number>();
+    for (const m of allMemos) {
+      if (m.isPinned) continue;
+      dayTotalMap.set(m.date, (dayTotalMap.get(m.date) ?? 0) + 1);
+    }
+
     // 按日期分组
     const groups = new Map<string, Memo[]>();
     for (const m of slice) {
@@ -3226,7 +3302,9 @@ export class MemoriaView extends ItemView {
     for (const [date, list] of groups) {
       // 如果第一个新日期 === 最后一个已渲染 group 的日期 → 合并进去
       if (isFirstGroup && lastGroup && date === lastGroupDate) {
-        for (const m of list) this.renderMemoCard(lastGroup, m);
+        for (const m of list) {
+          this.renderMemoCard(lastGroup, m, backlinkCounts.get(m.file) ?? 0, true);
+        }
       } else {
         const group = this.listEl.createDiv({ cls: "memoria-day-group" });
         group.dataset.date = date;
@@ -3236,8 +3314,14 @@ export class MemoriaView extends ItemView {
         let label = `${date} ${wd}`;
         if (date === todayStr) label = `${t("date.today")} ${wd}`;
         else if (date === yesterdayStr) label = `${t("date.yesterday")} ${wd}`;
-        head.setText(label);
-        for (const m of list) this.renderMemoCard(group, m);
+        head.createSpan({ cls: "memoria-day-head-label", text: label });
+        head.createSpan({
+          cls: "memoria-day-head-count",
+          text: t("list.groupCount", { n: dayTotalMap.get(date) ?? list.length }),
+        });
+        for (const m of list) {
+          this.renderMemoCard(group, m, backlinkCounts.get(m.file) ?? 0, true);
+        }
       }
       isFirstGroup = false;
     }
@@ -3272,7 +3356,62 @@ export class MemoriaView extends ItemView {
     return parts.length ? parts.join(separator) : t("export.desc.all");
   }
 
-  private renderMemoCard(parent: HTMLElement, memo: Memo): void {
+  private getContextIcon(): string {
+    if (this.filter.tag) return "hash";
+    if (this.filter.year || this.filter.date) return "calendar";
+    if (this.filter.keyword) return "search";
+    const presetIcons: Record<Filter["preset"], string> = {
+      all: "layout-grid",
+      today: "calendar",
+      week: "calendar-days",
+      pinned: "pin",
+      starred: "star",
+      todo: "check-square",
+      "on-this-day": "history",
+      random: "shuffle",
+      "no-tag": "tag",
+      "with-image": "image",
+      "with-link": "link",
+    };
+    return presetIcons[this.filter.preset] ?? "layout-grid";
+  }
+
+  private syncContextHeader(count: number): void {
+    if (!this.contextTitleEl || !this.contextIconEl || !this.contextCountEl) {
+      return;
+    }
+    const isDefaultAll =
+      this.filter.preset === "all" &&
+      !this.filter.tag &&
+      !this.filter.year &&
+      !this.filter.date &&
+      !this.filter.keyword;
+    const title = isDefaultAll ? t("sidebar.all") : this.describeFilter();
+    setIcon(this.contextIconEl, this.getContextIcon());
+    this.contextTitleEl.setText(title);
+    this.contextCountEl.setText(count.toLocaleString());
+  }
+
+  private getBacklinkCounts(): Map<string, number> {
+    const counts = new Map<string, number>();
+    const resolved = this.app?.metadataCache?.resolvedLinks;
+    if (!resolved) return counts;
+    for (const [source, targets] of Object.entries(resolved)) {
+      for (const target of Object.keys(targets)) {
+        if (source !== target) {
+          counts.set(target, (counts.get(target) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
+  }
+
+  private renderMemoCard(
+    parent: HTMLElement,
+    memo: Memo,
+    backlinkCount = 0,
+    inDayGroup = false
+  ): void {
     const card = parent.createDiv({
       cls:
         "memoria-card" +
@@ -3289,56 +3428,35 @@ export class MemoriaView extends ItemView {
       this.enterEditMode(memo);
     });
 
-    const head = card.createDiv({ cls: "memoria-card-head" });
-    const timeWrap = head.createDiv({ cls: "memoria-card-time-wrap" });
-    if (memo.isPinned) {
-      const pinIcon = timeWrap.createSpan({ cls: "memoria-card-pin" });
-      setIcon(pinIcon, "pin");
-      pinIcon.setAttr("aria-label", t("card.pinnedMark"));
-    }
-    if (memo.isStarred) {
-      const starIcon = timeWrap.createSpan({ cls: "memoria-card-star" });
-      setIcon(starIcon, "star");
-      starIcon.setAttr("aria-label", t("card.starredMark"));
-    }
-    timeWrap.createSpan({
+    // Col 1: 纯净时间锚点（不显示冗余 .md 文件名）
+    const timeCol = card.createDiv({ cls: "memoria-card-time-col" });
+    timeCol.createSpan({
       cls: "memoria-card-time",
-      text: `${memo.date} ${memo.time}`,
+      text: memo.time,
+      attr: {
+        "aria-label": `${memo.date} ${memo.time}`,
+        title: `${memo.date} ${memo.time}`,
+      },
     });
-
-    const actions = head.createDiv({ cls: "memoria-card-actions" });
-    // v1.1.19: 引用 —— hover 时次级可见（原来藏在 ⋯ 菜单里第 4 项，发现率太低）
-    const quoteBtn = actions.createEl("button", {
-      cls: "memoria-icon-btn memoria-card-quote",
-      attr: { "aria-label": t("toolbar.quote") },
-    });
-    setIcon(quoteBtn, "quote");
-    quoteBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.quoteMemo(memo);
-    });
-
-    if (this.settings.aiEnabled) {
-      const insightBtn = actions.createEl("button", {
-        cls: "memoria-icon-btn memoria-card-insight",
-        attr: { "aria-label": t("insight.action.note") },
-      });
-      setIcon(insightBtn, "sparkles");
-      insightBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.openInsight([memo], memo);
+    if (!inDayGroup) {
+      timeCol.createSpan({
+        cls: "memoria-card-date-sub",
+        text: memo.date.slice(5),
       });
     }
-
-    const menuBtn = actions.createEl("button", {
-      cls: "memoria-icon-btn",
-      attr: { "aria-label": t("toolbar.more") },
-    });
-    setIcon(menuBtn, "more-horizontal");
-    menuBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.showMemoMenu(e, memo);
-    });
+    if (memo.isPinned || memo.isStarred) {
+      const marks = timeCol.createDiv({ cls: "memoria-card-marks" });
+      if (memo.isPinned) {
+        const pinIcon = marks.createSpan({ cls: "memoria-card-pin" });
+        setIcon(pinIcon, "pin");
+        pinIcon.setAttr("aria-label", t("card.pinnedMark"));
+      }
+      if (memo.isStarred) {
+        const starIcon = marks.createSpan({ cls: "memoria-card-star" });
+        setIcon(starIcon, "star");
+        starIcon.setAttr("aria-label", t("card.starredMark"));
+      }
+    }
 
     // 1) 先把所有 #tag 剥离
     const { text: textNoTags, tags } = this.stripTags(memo.content);
@@ -3419,17 +3537,35 @@ export class MemoriaView extends ItemView {
       renderImageGrid(card, images, (idx) => openLightbox(images, idx));
     }
 
-    // 5) 标签胶囊（过滤保留标签）
+    // Col 3: 右侧索引列（反向引用计数 + 标签 + 操作按钮）
+    const aside = card.createDiv({ cls: "memoria-card-aside" });
+    if (backlinkCount > 0) {
+      const blBtn = aside.createEl("button", {
+        cls: "memoria-card-backlink",
+        attr: {
+          "aria-label": t("card.related"),
+          title: t("card.related"),
+        },
+      });
+      const blIcon = blBtn.createSpan({ cls: "memoria-card-backlink-icon" });
+      setIcon(blIcon, "arrow-up-right");
+      blBtn.createSpan({ text: t("card.backlinks", { n: backlinkCount }) });
+      blBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.openRelated(memo);
+      });
+    }
+
     const visibleTags = tags.filter((t) => !RESERVED_TAGS.has(t));
     if (visibleTags.length) {
-      const tagRow = card.createDiv({ cls: "memoria-card-tags" });
-      for (const t of visibleTags) {
+      const tagRow = aside.createDiv({ cls: "memoria-card-tags" });
+      for (const tagName of visibleTags) {
         const pill = tagRow.createSpan({
           cls: "memoria-tag-pill",
-          text: `#${t}`,
+          text: `#${tagName}`,
         });
         pill.addEventListener("click", () => {
-          this.filter.tag = t;
+          this.filter.tag = tagName;
           this.filter.preset = "all";
           this.pageLimit = this.getInitialPageLimit();
           this.renderAll();
@@ -3437,9 +3573,40 @@ export class MemoriaView extends ItemView {
       }
     }
 
-    // v1.3.0 → v1.3.6: 长笔记折叠
-    //   改到最后调用 —— 这样按钮能放到 card 的最后一个元素（tagRow 或 imgGrid）里做水平对齐，
-    //   不会因为"body 后面还有图片/标签"而错位。
+    const actions = aside.createDiv({ cls: "memoria-card-actions" });
+    const quoteBtn = actions.createEl("button", {
+      cls: "memoria-icon-btn memoria-card-quote",
+      attr: { "aria-label": t("toolbar.quote") },
+    });
+    setIcon(quoteBtn, "quote");
+    quoteBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.quoteMemo(memo);
+    });
+
+    if (this.settings.aiEnabled) {
+      const insightBtn = actions.createEl("button", {
+        cls: "memoria-icon-btn memoria-card-insight",
+        attr: { "aria-label": t("insight.action.note") },
+      });
+      setIcon(insightBtn, "sparkles");
+      insightBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.openInsight([memo], memo);
+      });
+    }
+
+    const menuBtn = actions.createEl("button", {
+      cls: "memoria-icon-btn",
+      attr: { "aria-label": t("toolbar.more") },
+    });
+    setIcon(menuBtn, "more-horizontal");
+    menuBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.showMemoMenu(e, memo);
+    });
+
+    // 长笔记折叠：按钮直接挂载到卡片第 2 列底部
     if (textForMd.trim()) {
       const body = card.querySelector<HTMLElement>(".memoria-card-body");
       if (body) this.applyCollapseIfNeeded(body, card);
@@ -3726,21 +3893,7 @@ export class MemoriaView extends ItemView {
         //   只能贴 imgGrid 的右边缘，离卡片右边缘有 ~600px 距离，看起来像"全文"
         //   按钮浮在卡片中部偏左。改为：无 tagRow 时直接挂 card（不是 body 也不
         //   是 imgGrid），让按钮跟卡片同宽，再用 block 级 margin-left: auto 贴右。
-        const placeBtn = () => {
-          const tagRow = card.querySelector(
-            ".memoria-card-tags"
-          );
-          if (tagRow) {
-            // 标签行：appendChild 让按钮成为标签的最后一个 flex 子元素
-            // CSS .memoria-collapse-toggle { margin-left: auto } 推到行尾右对齐
-            tagRow.appendChild(btn);
-          } else {
-            // 无标签时，直接挂卡片末尾（imgGrid 之后），跟卡片同宽 → block 级右对齐
-            // CSS .memoria-card > .memoria-collapse-toggle 处理这种情况
-            card.appendChild(btn);
-          }
-        };
-        placeBtn();
+        card.appendChild(btn);
 
         let expanded = false;
         btn.addEventListener("click", (e) => {

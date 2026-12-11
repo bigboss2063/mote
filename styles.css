@@ -69,7 +69,7 @@ body.is-phone {
   --memoria-radius-cell: 2px;
   --memoria-radius-xs: 4px;
   --memoria-radius-control: 6px;
-  --memoria-radius-container: 10px;
+  --memoria-radius-container: 8px;
   --memoria-radius-pill: 999px;
   --memoria-feed-max-width: 980px;
 
@@ -80,11 +80,9 @@ body.is-phone {
   --memoria-font-title: 20px;
 
   /* 动效：只用于颜色和透明度反馈，时长与曲线保持唯一。 */
-  --memoria-motion: 250ms ease-out;
+  --memoria-motion: 200ms ease-out;
 
-  /* Radix 色阶用途：背景 1-2，交互底色 3-5，边界 6-8，实色操作 9-10，
-   * 文字 11-12；危险/警示只使用 Red / Amber 语义色。
-   * 以下映射只作用于插件内部，不改 Obsidian 全局变量。 */
+  /* 暖纸与金丝雀荧光黄系统（World 1 色彩 + 统一表面语义） */
   --memoria-surface-1: var(--memoria-slate-1);
   --memoria-surface-2: var(--memoria-slate-2);
   --memoria-surface-3: var(--memoria-slate-3);
@@ -98,10 +96,10 @@ body.is-phone {
   --memoria-text-3: var(--memoria-slate-10);
 
   /* Radix blackA / whiteA：遮罩、强制深色表面与阴影。 */
-  --memoria-black-a-3: rgba(0, 0, 0, 0.15);
-  --memoria-black-a-4: rgba(0, 0, 0, 0.2);
-  --memoria-black-a-5: rgba(0, 0, 0, 0.3);
-  --memoria-black-a-6: rgba(0, 0, 0, 0.4);
+  --memoria-black-a-3: rgba(24, 23, 20, 0.14);
+  --memoria-black-a-4: rgba(24, 23, 20, 0.2);
+  --memoria-black-a-5: rgba(24, 23, 20, 0.3);
+  --memoria-black-a-6: rgba(24, 23, 20, 0.4);
   --memoria-black-a-7: rgba(0, 0, 0, 0.55);
   --memoria-black-a-8: rgba(0, 0, 0, 0.7);
   --memoria-black-a-10: rgba(0, 0, 0, 0.87);
@@ -111,7 +109,7 @@ body.is-phone {
   --memoria-white-a-11: rgba(255, 255, 255, 0.95);
   --memoria-white-a-12: #ffffff;
 
-  /* 阴影只用于浮层，且统一取 blackA 色阶。 */
+  /* 阴影只用于浮层与聚焦抬升，带偏移和柔化，不用零偏移光晕。 */
   --memoria-shadow-popover:
     0 8px 24px -8px var(--memoria-black-a-6),
     0 2px 6px -2px var(--memoria-black-a-4);
@@ -124,12 +122,12 @@ body.is-phone {
      手机紧凑一档（56），桌面 96；收起态另算 40，见下方的收起规则。 */
   --memoria-input-min: 96px;
 
-  --memoria-accent-subtle: var(--memoria-green-3);
-  --memoria-accent-hover: var(--memoria-green-4);
-  --memoria-accent-border: var(--memoria-green-7);
-  --memoria-accent-border-strong: var(--memoria-green-8);
-  --memoria-accent-text: var(--memoria-green-11);
-  --memoria-accent-deep: var(--memoria-green-12);
+  --memoria-accent-subtle: var(--memoria-amber-3);
+  --memoria-accent-hover: var(--memoria-amber-4);
+  --memoria-accent-border: var(--memoria-amber-7);
+  --memoria-accent-border-strong: var(--memoria-ink-border);
+  --memoria-accent-text: var(--memoria-amber-11);
+  --memoria-accent-deep: var(--memoria-amber-12);
 
   --memoria-danger-subtle: var(--memoria-red-3);
   --memoria-danger-border: var(--memoria-red-7);
@@ -139,9 +137,25 @@ body.is-phone {
   --memoria-warning-border: var(--memoria-amber-7);
   --memoria-warning-solid: var(--memoria-amber-9);
   --memoria-warning-text: var(--memoria-amber-11);
+
+  scrollbar-width: thin;
+  scrollbar-color: var(--memoria-border-strong) transparent;
 }
 
-/* 明暗主题分别映射（Radix Slate / Green / Red / Amber） */
+.memoria-root ::selection,
+.memoria-stats-view ::selection,
+.memoria-year-view ::selection,
+.memoria-insight-view ::selection {
+  background: var(--memoria-selection-bg);
+  color: var(--memoria-text-1);
+}
+
+.memoria-root :is(textarea, input),
+.memoria-insight-view :is(textarea, input) {
+  caret-color: var(--memoria-caret);
+}
+
+/* 明暗主题分别映射（World 1：暖羊皮纸与金丝雀黄） */
 .theme-light .memoria-root,
 .theme-light .memoria-container,
 .theme-light .memoria-stats-view,
@@ -155,31 +169,31 @@ body.is-phone {
 .theme-light .memoria-heatmap-tooltip,
 .theme-light .memoria-table-picker,
 .theme-light .memoria-insight-cite-card {
-  --memoria-slate-1: #fcfcfd;
-  --memoria-slate-2: #f9f9fb;
-  --memoria-slate-3: #f0f0f3;
-  --memoria-slate-4: #e8e8ec;
-  --memoria-slate-5: #e0e1e6;
-  --memoria-slate-6: #d9d9e0;
-  --memoria-slate-7: #cdced6;
-  --memoria-slate-8: #b9bbc6;
-  --memoria-slate-9: #8b8d98;
-  --memoria-slate-10: #80838d;
-  --memoria-slate-11: #60646c;
-  --memoria-slate-12: #1c2024;
+  --memoria-slate-1: #ffffff;
+  --memoria-slate-2: #f6f4ee;
+  --memoria-slate-3: #f4f1ea;
+  --memoria-slate-4: #ece8de;
+  --memoria-slate-5: #e3ded1;
+  --memoria-slate-6: #e8e4da;
+  --memoria-slate-7: #d8d2c5;
+  --memoria-slate-8: #b5ae9e;
+  --memoria-slate-9: #787268;
+  --memoria-slate-10: #666158;
+  --memoria-slate-11: #524e46;
+  --memoria-slate-12: #181715;
 
-  --memoria-green-1: #fbfefc;
-  --memoria-green-2: #f4fbf6;
-  --memoria-green-3: #e6f6eb;
-  --memoria-green-4: #d6f1df;
-  --memoria-green-5: #c4e8d1;
-  --memoria-green-6: #adddc0;
-  --memoria-green-7: #8eceaa;
-  --memoria-green-8: #5bb98b;
-  --memoria-green-9: #30a46c;
-  --memoria-green-10: #2b9a66;
-  --memoria-green-11: #218358;
-  --memoria-green-12: #193b2d;
+  --memoria-amber-1: #fffdf5;
+  --memoria-amber-2: #fefae8;
+  --memoria-amber-3: #fef8dc;
+  --memoria-amber-4: #ffe169;
+  --memoria-amber-5: #fde047;
+  --memoria-amber-6: #f5c518;
+  --memoria-amber-7: #c89d28;
+  --memoria-amber-8: #b45309;
+  --memoria-amber-9: #f59e0b;
+  --memoria-amber-10: #d97706;
+  --memoria-amber-11: #9a4608;
+  --memoria-amber-12: #181715;
 
   --memoria-red-1: #fffcfc;
   --memoria-red-2: #fff7f7;
@@ -194,29 +208,29 @@ body.is-phone {
   --memoria-red-11: #ce2c31;
   --memoria-red-12: #641723;
 
-  --memoria-amber-1: #fefdfb;
-  --memoria-amber-2: #fefbe9;
-  --memoria-amber-3: #fff7c2;
-  --memoria-amber-4: #ffee9c;
-  --memoria-amber-5: #fbe577;
-  --memoria-amber-6: #f3d673;
-  --memoria-amber-7: #e9c162;
-  --memoria-amber-8: #e2a336;
-  --memoria-amber-9: #ffc53d;
-  --memoria-amber-10: #ffba18;
-  --memoria-amber-11: #ab6400;
-  --memoria-amber-12: #4f3422;
+  --memoria-accent-fill: #ffe169;
+  --memoria-accent-on-fill: #181715;
+  --memoria-ink-border: #181715;
+  --memoria-chip-bg: #fffdf5;
+  --memoria-chip-text: #181715;
+  --memoria-chip-border: #181715;
+  --memoria-pin-bg: #fdfaf0;
+  --memoria-pin-border: #ded5b8;
+  --memoria-focus-shadow: 0 6px 20px -8px rgba(24, 23, 20, 0.14);
+  --memoria-selection-bg: #ffe169;
+  --memoria-caret: #9a4608;
 
-  /* 实色操作使用 step 11，保证白字正文对比度 > 4.5:1 */
-  --memoria-accent-solid: var(--memoria-green-11);
-  --memoria-accent-solid-hover: var(--memoria-green-12);
-  --memoria-accent-contrast: var(--memoria-slate-1);
+  /* 实色主按钮使用深墨色 #181715 + 纯白文字 */
+  --memoria-accent-solid: #181715;
+  --memoria-accent-solid-hover: #2d2b27;
+  --memoria-accent-contrast: #ffffff;
   --memoria-danger-contrast: var(--memoria-white-a-12);
-  /* 热力图四档：浅色主题在 green 3/5/7/9 上递增 */
-  --memoria-heat-1: var(--memoria-green-3);
-  --memoria-heat-2: var(--memoria-green-5);
-  --memoria-heat-3: var(--memoria-green-7);
-  --memoria-heat-4: var(--memoria-green-9);
+  /* 热力图四档：暖金丝雀阶梯 */
+  --memoria-heat-1: #fef08a;
+  --memoria-heat-2: #fde047;
+  --memoria-heat-3: #f59e0b;
+  --memoria-heat-4: #b45309;
+  --memoria-heat-4-contrast: #ffffff;
 
   --interactive-accent: var(--memoria-accent-solid);
   --interactive-accent-hover: var(--memoria-accent-solid-hover);
@@ -231,7 +245,7 @@ body.is-phone {
   --background-primary-alt: var(--memoria-surface-2);
   --background-secondary: var(--memoria-surface-2);
   --background-secondary-alt: var(--memoria-surface-1);
-  --background-modifier-border: var(--memoria-border);
+  --background-modifier-border: var(--memoria-border-subtle);
   --background-modifier-border-hover: var(--memoria-border-strong);
   --background-modifier-form-field: var(--memoria-surface-3);
   --background-modifier-hover: var(--memoria-surface-4);
@@ -254,31 +268,31 @@ body.is-phone {
 .theme-dark .memoria-heatmap-tooltip,
 .theme-dark .memoria-table-picker,
 .theme-dark .memoria-insight-cite-card {
-  --memoria-slate-1: #111113;
-  --memoria-slate-2: #18191b;
-  --memoria-slate-3: #212225;
-  --memoria-slate-4: #272a2d;
-  --memoria-slate-5: #2e3135;
-  --memoria-slate-6: #363a3f;
-  --memoria-slate-7: #43484e;
-  --memoria-slate-8: #5a6169;
-  --memoria-slate-9: #696e77;
-  --memoria-slate-10: #777b84;
-  --memoria-slate-11: #b0b4ba;
-  --memoria-slate-12: #edeef0;
+  --memoria-slate-1: #141412;
+  --memoria-slate-2: #1a1916;
+  --memoria-slate-3: #1e1d19;
+  --memoria-slate-4: #24221d;
+  --memoria-slate-5: #2c2923;
+  --memoria-slate-6: #282620;
+  --memoria-slate-7: #3a372f;
+  --memoria-slate-8: #4e493d;
+  --memoria-slate-9: #726c5f;
+  --memoria-slate-10: #948e80;
+  --memoria-slate-11: #b8b2a4;
+  --memoria-slate-12: #f2efe8;
 
-  --memoria-green-1: #0e1512;
-  --memoria-green-2: #121b17;
-  --memoria-green-3: #132d21;
-  --memoria-green-4: #113b29;
-  --memoria-green-5: #174933;
-  --memoria-green-6: #20573e;
-  --memoria-green-7: #28684a;
-  --memoria-green-8: #2f7c57;
-  --memoria-green-9: #30a46c;
-  --memoria-green-10: #33b074;
-  --memoria-green-11: #3dd68c;
-  --memoria-green-12: #b1f1cb;
+  --memoria-amber-1: #1a170e;
+  --memoria-amber-2: #241f0f;
+  --memoria-amber-3: #332b13;
+  --memoria-amber-4: #3f3518;
+  --memoria-amber-5: #65511a;
+  --memoria-amber-6: #7c6420;
+  --memoria-amber-7: #9a7d24;
+  --memoria-amber-8: #c8a232;
+  --memoria-amber-9: #eab308;
+  --memoria-amber-10: #f2c94c;
+  --memoria-amber-11: #facc15;
+  --memoria-amber-12: #fce068;
 
   --memoria-red-1: #191111;
   --memoria-red-2: #201314;
@@ -293,29 +307,29 @@ body.is-phone {
   --memoria-red-11: #ff9592;
   --memoria-red-12: #ffd1d9;
 
-  --memoria-amber-1: #16120c;
-  --memoria-amber-2: #1d180f;
-  --memoria-amber-3: #302008;
-  --memoria-amber-4: #3f2700;
-  --memoria-amber-5: #4d3000;
-  --memoria-amber-6: #5c3d05;
-  --memoria-amber-7: #714f19;
-  --memoria-amber-8: #8f6424;
-  --memoria-amber-9: #ffc53d;
-  --memoria-amber-10: #ffd60a;
-  --memoria-amber-11: #ffca16;
-  --memoria-amber-12: #ffe7b3;
+  --memoria-accent-fill: #332b13;
+  --memoria-accent-on-fill: #fce068;
+  --memoria-ink-border: #8a7846;
+  --memoria-chip-bg: #241e0c;
+  --memoria-chip-text: #fce068;
+  --memoria-chip-border: #9a7d24;
+  --memoria-pin-bg: #1e1c14;
+  --memoria-pin-border: #4a3f20;
+  --memoria-focus-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.45);
+  --memoria-selection-bg: #4f4118;
+  --memoria-caret: #f2c94c;
 
-  /* 暗色下实色操作使用亮绿 + 深色前景，避免白字对比不足 */
-  --memoria-accent-solid: var(--memoria-green-11);
-  --memoria-accent-solid-hover: var(--memoria-green-12);
-  --memoria-accent-contrast: var(--memoria-green-1);
+  /* 暗色下实色主按钮使用琥珀金 + 深炭黑前景 */
+  --memoria-accent-solid: #f2c94c;
+  --memoria-accent-solid-hover: #fde047;
+  --memoria-accent-contrast: #141412;
   --memoria-danger-contrast: var(--memoria-white-a-12);
-  /* 热力图四档：暗色主题在 green 4/6/8/10 上递增 */
-  --memoria-heat-1: var(--memoria-green-4);
-  --memoria-heat-2: var(--memoria-green-6);
-  --memoria-heat-3: var(--memoria-green-8);
-  --memoria-heat-4: var(--memoria-green-10);
+  /* 热力图四档：暗色琥珀阶梯 */
+  --memoria-heat-1: #3c3315;
+  --memoria-heat-2: #65511a;
+  --memoria-heat-3: #a57e1f;
+  --memoria-heat-4: #eab308;
+  --memoria-heat-4-contrast: #141412;
 
   --interactive-accent: var(--memoria-accent-solid);
   --interactive-accent-hover: var(--memoria-accent-solid-hover);
@@ -330,7 +344,7 @@ body.is-phone {
   --background-primary-alt: var(--memoria-surface-2);
   --background-secondary: var(--memoria-surface-2);
   --background-secondary-alt: var(--memoria-surface-1);
-  --background-modifier-border: var(--memoria-border);
+  --background-modifier-border: var(--memoria-border-subtle);
   --background-modifier-border-hover: var(--memoria-border-strong);
   --background-modifier-form-field: var(--memoria-surface-3);
   --background-modifier-hover: var(--memoria-surface-4);
@@ -363,9 +377,9 @@ body.is-phone {
   width: 240px;
   flex-shrink: 0;
   overflow-y: auto;
-  padding: 16px 10px 24px;
-  border-right: 0.5px solid var(--background-modifier-border);
-  background: var(--background-primary);
+  padding: 12px 10px 24px;
+  border-right: 1px solid var(--memoria-border-subtle);
+  background: var(--memoria-surface-2);
 }
 
 @media (min-width: 681px) {
@@ -378,39 +392,76 @@ body.is-phone {
     pointer-events: none;
     overflow: hidden;
   }
+  .memoria-root:not(.memoria-narrow-panel):not(.memoria-sidebar-collapsed) .memoria-topbar .memoria-sidebar-toggle {
+    display: none;
+  }
+  .memoria-root.memoria-sidebar-collapsed .memoria-topbar .memoria-sidebar-toggle {
+    order: -1;
+    margin-left: 0;
+    margin-right: 4px;
+  }
 }
 
-/* 统计条 */
-.memoria-stats {
+.memoria-sidebar-head {
   display: flex;
   align-items: center;
-  justify-content: space-around;
-  padding: 4px 0 14px;
-  position: relative;
+  justify-content: space-between;
+  padding: 2px 6px 10px;
 }
-.memoria-stat {
-  text-align: center;
-  flex: 1;
+.memoria-sidebar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
 }
-.memoria-stat-num {
-  font-size: var(--memoria-font-title);
+.memoria-sidebar-brand-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--memoria-radius-control);
+  background: var(--memoria-accent-fill);
+  border: 1px solid var(--memoria-ink-border);
+  color: var(--memoria-accent-on-fill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.memoria-sidebar-brand-mark .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+.memoria-sidebar-brand-name {
+  font-size: var(--memoria-font-body);
   font-weight: 700;
   color: var(--text-normal);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.1;
+  letter-spacing: -0.015em;
 }
-.memoria-stat-label {
-  font-size: var(--memoria-font-xs);
+
+/* 开放式无嵌套框概览区 */
+.memoria-overview-zone {
+  padding: 2px 6px 8px;
+  margin-bottom: 4px;
+}
+.memoria-stats-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 0 2px;
+}
+.memoria-stats-summary {
+  font-size: 11.5px;
   color: var(--text-muted);
-  margin-top: 4px;
-  letter-spacing: 0.4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+
 /* 热力图 */
 .memoria-heatmap {
   display: flex;
   gap: 3px;
-  padding: 8px 12px;
-  /* v1.4.1: 去掉底部灰线，由下方的进度条提供"分隔感" */
+  padding: 2px 0;
 }
 .memoria-heatmap-col {
   display: flex;
@@ -445,12 +496,11 @@ body.is-phone {
 
 /* 侧栏分区标题 */
 .memoria-sidebar-section {
-  padding: 14px 12px 6px;
+  padding: 12px 10px 4px;
   font-size: var(--memoria-font-xs);
   font-weight: 600;
   color: var(--text-faint);
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
+  letter-spacing: 0.4px;
 }
 .memoria-section-collapsible {
   cursor: pointer;
@@ -463,10 +513,22 @@ body.is-phone {
   color: var(--text-muted);
 }
 .memoria-section-arrow {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+}
+.memoria-section-arrow .svg-icon {
   width: 12px;
-  font-size: var(--memoria-font-xs);
-  margin-right: 2px;
+  height: 12px;
+}
+.memoria-section-toggle-label {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-faint);
 }
 
 /* 侧栏小提示 */
@@ -494,32 +556,40 @@ body.is-phone {
 .memoria-nav-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 12px;
-  margin: 1px 0;
+  gap: 8px;
+  padding: 6px 10px;
+  margin: 1.5px 0;
+  border: 1px solid transparent;
   border-radius: var(--memoria-radius-control);
   font-size: var(--memoria-font-body);
   color: var(--text-muted);
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
-  transition: background var(--memoria-motion), color var(--memoria-motion);
+  transition: background var(--memoria-motion), color var(--memoria-motion), border-color var(--memoria-motion);
 }
 .memoria-nav-item:hover {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 .memoria-nav-item.active {
-  background: var(--memoria-accent-subtle);
-  color: var(--memoria-accent-text);
-  font-weight: 500;
+  background: var(--memoria-accent-fill);
+  color: var(--memoria-accent-on-fill);
+  border-color: var(--memoria-ink-border);
+  font-weight: 600;
 }
 .memoria-nav-item.active:hover {
-  background: var(--memoria-accent-hover);
+  background: var(--memoria-accent-fill);
 }
 .memoria-nav-item.active .memoria-nav-count {
-  color: var(--memoria-accent-text);
-  opacity: 0.75;
+  background: var(--memoria-chip-bg);
+  color: var(--memoria-chip-text);
+  border: 1px solid var(--memoria-chip-border);
+  padding: 0 6px;
+  border-radius: var(--memoria-radius-xs);
+  line-height: 1.45;
+  font-weight: 700;
+  opacity: 1;
 }
 .memoria-nav-icon {
   flex-shrink: 0;
@@ -563,17 +633,12 @@ body.is-phone {
 .memoria-topbar {
   display: flex;
   align-items: center;
-  /* v1.4.5: 去掉 justify-content: space-between
-   *   旧版 topbar 是 3 段式（title | search | toggle），space-between 天然好使；
-   *   v1.4.5 新增 topbar-tools 变成 4 段后，space-between 会把所有子元素均匀分布，
-   *   导致搜索框跑到中间去。
-   *   改用"title 靠左 + search-wrap 用 margin-left:auto 把自己和后续 tools/toggle 整体推到右边"。
-   */
   gap: 8px;
-  padding: 12px 24px;
-  border-bottom: 0.5px solid var(--background-modifier-border);
+  min-height: 46px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--memoria-border-subtle);
   flex-shrink: 0;
-  background: var(--background-primary);
+  background: var(--memoria-surface-1);
 }
 /* v1.4.5: 让搜索框这组元素贴右边 */
 .memoria-topbar .memoria-search-wrap {
@@ -583,36 +648,57 @@ body.is-phone {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: var(--memoria-font-title);
+  min-width: 0;
+  font-size: var(--memoria-font-body);
   font-weight: 700;
   color: var(--text-normal);
 }
 .memoria-logo {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: var(--memoria-radius-control);
+  background: var(--memoria-accent-fill);
+  border: 1px solid var(--memoria-ink-border);
+  color: var(--memoria-accent-on-fill);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--interactive-accent);
 }
 .memoria-logo .svg-icon {
-  width: 22px;
-  height: 22px;
+  width: 13px;
+  height: 13px;
   stroke-width: 2;
 }
 .memoria-brand {
-  letter-spacing: 0.3px;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.memoria-topbar-count {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--memoria-radius-xs);
+  background: var(--memoria-surface-3);
+  border: 1px solid var(--memoria-border-subtle);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 .memoria-search-wrap {
   display: flex;
   align-items: center;
   gap: 4px;
-  background: var(--background-modifier-form-field);
-  border: 0.5px solid var(--background-modifier-border);
-  border-radius: var(--memoria-radius-pill);
-  padding: 0 8px 0 12px;
+  background: var(--memoria-surface-2);
+  border: 1px solid var(--memoria-border);
+  border-radius: var(--memoria-radius-control);
+  padding: 0 8px 0 10px;
   transition: border-color var(--memoria-motion);
 }
 .memoria-search-wrap:focus-within {
-  border-color: var(--interactive-accent);
+  border-color: var(--memoria-ink-border);
 }
 .memoria-search-icon {
   display: flex;
@@ -722,24 +808,19 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
 
 /* 输入卡片 */
 .memoria-input-card {
-  margin: 16px 24px 0;
-  padding: 14px 16px 10px;
-  border: 0.5px solid var(--background-modifier-border);
+  margin: 14px 24px 0;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--memoria-ink-border);
   border-radius: var(--memoria-radius-container);
-  background: var(--background-primary);
-  transition: border-color var(--memoria-motion);
+  background: var(--memoria-surface-1);
+  transition: border-color var(--memoria-motion), box-shadow var(--memoria-motion);
   flex-shrink: 0;
-  /* v1.4.4: 输入卡建立独立的层叠上下文，并抬高到 z-index:2。
-   *   原因：:focus-within 激活后的 3px accent 光晕 box-shadow 会向外扩散，
-   *   如果输入卡没有独立层级，扩散到的区域会被相邻的 .memoria-list 里
-   *   带不透明背景的笔记卡片覆盖掉（移动端输入卡贴底、手指滚动时尤其明显）。
-   *   给它一个高于卡片的 z-index 即可让光晕始终"浮"在笔记之上。 */
   position: relative;
   z-index: 2;
 }
 .memoria-input-card:focus-within {
-  border-color: var(--memoria-accent-border-strong);
-  box-shadow: 0 0 0 2px var(--memoria-accent-subtle);
+  border-color: var(--memoria-ink-border);
+  box-shadow: var(--memoria-focus-shadow);
 }
 
 /* v2.0.17: 输入卡片"渐进式披露"动画
@@ -1145,34 +1226,47 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   color: var(--text-faint);
 }
 
-/* 日期分组 */
+/* 日期分组与瑞士通栏标尺头 */
 .memoria-day-group {
-  margin-bottom: 28px;
+  margin-bottom: 22px;
 }
 .memoria-day-head {
-  padding: 6px 0 12px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0 6px;
+  border-bottom: 1px solid var(--memoria-text-1);
+  margin-bottom: 0;
+}
+.memoria-day-head-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: var(--memoria-font-xs);
-  font-weight: 600;
-  color: var(--text-accent);
-  letter-spacing: 0.3px;
+  font-weight: 700;
+  color: var(--memoria-text-1);
+  letter-spacing: 0.02em;
+}
+.memoria-day-head-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--memoria-text-3);
+  font-variant-numeric: tabular-nums;
 }
 
-/* 置顶分组：与普通日期分组同样的节奏，不再套第二层圆角边框 */
+/* 置顶分组：与普通日期分组共用同一套标尺节奏 */
 .memoria-pin-group {
   padding: 0;
-  margin-bottom: 28px;
+  margin-bottom: 22px;
   background: transparent;
   border: none;
 }
 .memoria-pin-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 0 12px;
-  color: var(--text-accent);
-  font-size: var(--memoria-font-xs);
-  font-weight: 600;
-  letter-spacing: 0.3px;
+  border-bottom-color: var(--memoria-pin-border);
+}
+.memoria-pin-head .memoria-day-head-label {
+  color: var(--memoria-accent-text);
 }
 .memoria-pin-head-icon {
   display: inline-flex;
@@ -1182,60 +1276,113 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   width: 13px;
   height: 13px;
 }
-/* 卡片 */
+
+/* 三列瑞士索引台账条目（左时间列 + 中正文流 + 右索引列） */
 .memoria-card {
-  padding: 14px 18px;
-  margin-bottom: 12px;
-  background: var(--background-primary-alt, var(--background-secondary));
-  border: 0.5px solid var(--background-modifier-border);
-  border-radius: var(--memoria-radius-container);
-  transition: border-color var(--memoria-motion);
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) 136px;
+  column-gap: 16px;
+  row-gap: 6px;
+  align-items: start;
+  padding: 14px 12px;
+  margin: 0;
+  background: var(--memoria-surface-1);
+  border: none;
+  border-bottom: 1px solid var(--memoria-border-subtle);
+  border-radius: 0;
+  transition: background var(--memoria-motion);
 }
 .memoria-card:hover {
-  border-color: var(--background-modifier-border-hover);
+  background: var(--memoria-surface-2);
 }
-.memoria-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
+.memoria-card.is-pinned {
+  background: var(--memoria-pin-bg);
 }
-.memoria-card-time-wrap {
+.memoria-card-time-col {
+  grid-column: 1;
+  grid-row: 1;
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding-top: 2px;
+}
+.memoria-card-date-sub {
+  font-size: 11px;
+  color: var(--memoria-text-3);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.memoria-card-marks {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  margin-top: 2px;
 }
 .memoria-card-pin,
 .memoria-card-star {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  color: var(--memoria-accent-text);
 }
 .memoria-card-pin .svg-icon,
 .memoria-card-star .svg-icon {
-  width: 13px;
-  height: 13px;
-}
-.memoria-card-pin {
-  color: var(--interactive-accent);
-}
-.memoria-card-star {
-  color: var(--text-accent);
-}
-.memoria-card.is-pinned {
-  border-color: var(--memoria-accent-border);
+  width: 12px;
+  height: 12px;
 }
 .memoria-card-time {
   font-size: var(--memoria-font-xs);
-  color: var(--text-muted);
+  font-weight: 700;
+  color: var(--memoria-text-1);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.2px;
+  line-height: 1.3;
+}
+.memoria-card-aside {
+  grid-column: 3;
+  grid-row: 1 / span 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  text-align: right;
+  min-width: 0;
+}
+.memoria-root button.memoria-card-backlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: auto;
+  line-height: 1.4;
+  padding: 2px 5px;
+  border: none;
+  border-radius: var(--memoria-radius-xs);
+  background: transparent;
+  box-shadow: none;
+  color: var(--memoria-accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background var(--memoria-motion);
+}
+.memoria-root button.memoria-card-backlink:hover {
+  background: var(--memoria-surface-4);
+}
+.memoria-card-backlink-icon {
+  display: inline-flex;
+  align-items: center;
+}
+.memoria-card-backlink-icon .svg-icon {
+  width: 12px;
+  height: 12px;
 }
 /* 卡片的操作按钮在触屏上一直显示：没有 hover 就没有第二次机会。
    宽度断点管不到平板，所以这里按输入方式判断。 */
 .memoria-card-actions {
   display: flex;
   gap: 2px;
+  margin-top: auto;
   opacity: 0;
   transition: opacity var(--memoria-motion);
 }
@@ -1249,10 +1396,18 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   }
 }
 .memoria-card-body {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  max-width: 68ch;
   font-size: var(--memoria-font-body);
-  line-height: 1.7;
+  line-height: 1.66;
   color: var(--text-normal);
   word-break: break-word;
+}
+.memoria-card .memoria-img-grid {
+  grid-column: 2;
+  grid-row: 2;
 }
 .memoria-root .memoria-card-body {
   -webkit-user-select: text;
@@ -1277,10 +1432,17 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   margin: 0.4em 0;
   padding-left: 1.4em;
 }
+.memoria-card-body a {
+  text-underline-offset: 3px;
+}
 .memoria-card-body blockquote {
   margin: 0.5em 0;
-  padding: 0 0 0 12px;
-  border-left: 0.5px solid var(--memoria-border);
+  padding: 8px 12px;
+  background: var(--memoria-surface-3);
+  border: none;
+  border-top: 1px solid var(--memoria-border-subtle);
+  border-bottom: 1px solid var(--memoria-border-subtle);
+  border-radius: var(--memoria-radius-cell);
   color: var(--text-muted);
 }
 /* 行内 code（文字里的 `xxx`）：胶囊背景；
@@ -1540,26 +1702,22 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
 .memoria-card-tags {
   display: flex;
   flex-wrap: wrap;
-  /* v1.4.12: 加 align-items: center。
-     原因：v1.3.6 起"全文"折叠按钮会被 appendChild 到这个 tagRow 容器里，
-     按钮高度（含 12px SVG 图标 + padding + 1.4 行高）比标签胶囊（font-size:11px + padding:2px 10px）
-     略高 ~5-8px。flex 默认 align-items:stretch 会把胶囊拉伸到和按钮同高，
-     borderRadius:999px 的胶囊被撑成细长椭圆，视觉突兀。
-     改成 center：胶囊按自然高度居中显示，按钮也居中，两者互不影响。 */
   align-items: center;
-  gap: 6px;
-  margin-top: 10px;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 0;
 }
 .memoria-tag-pill {
   display: inline-flex;
   align-items: center;
-  padding: 2px 10px;
-  background: var(--background-modifier-hover);
-  color: var(--text-accent);
+  padding: 1px 8px;
+  background: var(--memoria-surface-3);
+  color: var(--text-muted);
+  border: 1px solid var(--memoria-border-subtle);
   border-radius: var(--memoria-radius-pill);
-  font-size: var(--memoria-font-xs);
+  font-size: 11px;
   cursor: pointer;
-  transition: background var(--memoria-motion), color var(--memoria-motion);
+  transition: background var(--memoria-motion), color var(--memoria-motion), border-color var(--memoria-motion);
   user-select: none;
 }
 .memoria-load-more {
@@ -1672,7 +1830,7 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
 
 /* 热力图保持原样，去掉外层 padding */
 .memoria-overview .memoria-heatmap {
-  padding: 0 12px;
+  padding: 0;
   border-bottom: none;
   margin-bottom: 0;
 }
@@ -1806,10 +1964,10 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   display: none;
 }
 
-/* 编辑态的输入卡片：强调色边框发光 */
+/* 编辑态的输入卡片：墨线高亮与偏移焦点阴影 */
 .memoria-input-card.is-editing {
-  border-color: var(--memoria-accent-border-strong);
-  box-shadow: 0 0 0 2px var(--memoria-accent-subtle);
+  border-color: var(--memoria-accent-text);
+  box-shadow: var(--memoria-focus-shadow);
 }
 
 /* 右下角发送区：取消按钮 + 发送按钮 */
@@ -1905,10 +2063,11 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   }
 }
 
-/* 正在编辑的卡片：高亮边框 */
+/* 正在编辑的卡片：暖黄高亮底色，保持水平细线节奏 */
 .memoria-card.is-editing {
-  border-color: var(--memoria-accent-border-strong);
-  box-shadow: 0 0 0 2px var(--memoria-accent-subtle);
+  background: var(--memoria-accent-subtle);
+  border-color: transparent;
+  box-shadow: none;
 }
 
 /* ================== 标签联想下拉框 ================== */
@@ -2066,9 +2225,13 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
 
 /* ========== Callout 与卡片协调 ========== */
 .memoria-card-body .callout {
-  margin: 0.5em 0;
-  padding: 8px 12px;
-  border-radius: var(--memoria-radius-control);
+  margin: 0.6em 0;
+  padding: 9px 14px;
+  background: var(--memoria-surface-3);
+  border: none;
+  border-top: 1px solid var(--memoria-border-subtle);
+  border-bottom: 1px solid var(--memoria-border-subtle);
+  border-radius: var(--memoria-radius-cell);
   font-size: var(--memoria-font-body);
 }
 .memoria-card-body .callout-title {
@@ -2130,6 +2293,49 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   }
   .memoria-search {
     width: 140px;
+  }
+}
+
+@media (max-width: 820px) {
+  .memoria-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 6px;
+  }
+  .memoria-card-time-col {
+    order: 1;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 0;
+  }
+  .memoria-card-body {
+    order: 2;
+  }
+  .memoria-card .memoria-img-grid {
+    order: 3;
+    margin-top: 4px;
+  }
+  .memoria-card > .memoria-collapse-toggle {
+    order: 4;
+    align-self: flex-start;
+  }
+  .memoria-card-aside {
+    order: 5;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 2px;
+  }
+  .memoria-card-tags {
+    justify-content: flex-start;
+  }
+  .memoria-card-actions {
+    opacity: 1;
   }
 }
 
@@ -2270,7 +2476,7 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   }
   /* 卡片紧凑 */
   .memoria-card {
-    padding: 12px 14px;
+    padding: 12px 6px;
   }
   .memoria-card-body {
     font-size: var(--memoria-font-body);
@@ -2434,31 +2640,38 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   opacity: 0.5;
 }
 
-/* 总览四宫格 */
+/* 总览四栏：建筑级细线标尺 */
 .memoria-stats-view .mstat-overview {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
+  gap: 0;
+  border-top: 1px solid var(--memoria-ink-border);
+  border-bottom: 1px solid var(--memoria-border-subtle);
 }
 .memoria-stats-view .mstat-bignum {
-  padding: 22px 10px;
-  background: var(--background-primary);
-  border: 0.5px solid var(--background-modifier-border);
-  border-radius: var(--memoria-radius-container);
-  text-align: center;
+  padding: 18px 12px;
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--memoria-border-subtle);
+  border-radius: 0;
+  text-align: left;
+}
+.memoria-stats-view .mstat-bignum:last-child {
+  border-right: none;
 }
 .memoria-stats-view .mstat-bignum-num {
-  font-size: var(--memoria-font-title);
+  font-size: clamp(22px, 2.2vw, 28px);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  color: var(--text-normal);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--memoria-text-1);
 }
 .memoria-stats-view .mstat-bignum-label {
   font-size: var(--memoria-font-xs);
-  color: var(--text-faint);
-  margin-top: 8px;
-  letter-spacing: 0.5px;
+  color: var(--memoria-text-2);
+  margin-top: 6px;
+  letter-spacing: 0.04em;
 }
 
 /* 365 天热力图 */
@@ -2582,14 +2795,13 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
 }
 .memoria-stats-view .mstat-yh-cell.is-clickable:hover,
 .memoria-stats-view .mstat-yh-cell.is-clickable:focus-visible {
-  box-shadow: 0 0 0 2px var(--background-primary),
-    0 0 0 3px var(--memoria-accent-solid);
+  outline: 1.5px solid var(--memoria-ink-border);
+  outline-offset: 1px;
   opacity: 1;
-  outline: none;
 }
 .memoria-stats-view .mstat-yh-cell.is-selected {
-  box-shadow: 0 0 0 2px var(--background-primary),
-    0 0 0 4px var(--interactive-accent);
+  outline: 1.5px solid var(--memoria-accent-solid);
+  outline-offset: 1px;
   opacity: 1;
 }
 .memoria-stats-view .mstat-yh-monthlabels {
@@ -2670,11 +2882,13 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   outline: none;
 }
 .memoria-stats-view .mstat-bar-col.is-clickable:focus-visible {
-  box-shadow: 0 0 0 2px var(--interactive-accent);
+  outline: 1.5px solid var(--memoria-ink-border);
+  outline-offset: 2px;
 }
 .memoria-stats-view .mstat-bar-col.is-selected .mstat-bar {
   opacity: 1;
-  box-shadow: 0 0 0 2px var(--memoria-accent-border);
+  outline: 1.5px solid var(--memoria-ink-border);
+  outline-offset: 1px;
 }
 .memoria-stats-view .mstat-bar-wrap {
   flex: 1;
@@ -3115,13 +3329,19 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   .memoria-stats-view {
     padding: 0;
   }
-  /* 总览四宫格：4 列 → 2×2 */
+  /* 总览四栏：4 列 → 2×2 细线分隔 */
   .memoria-stats-view .mstat-overview {
     grid-template-columns: repeat(2, 1fr);
-    gap: 10px;
+    gap: 0;
   }
   .memoria-stats-view .mstat-bignum {
-    padding: 18px 8px;
+    padding: 14px 10px;
+  }
+  .memoria-stats-view .mstat-bignum:nth-child(2n) {
+    border-right: none;
+  }
+  .memoria-stats-view .mstat-bignum:nth-child(-n+2) {
+    border-bottom: 1px solid var(--memoria-border-subtle);
   }
   .memoria-stats-view .mstat-bignum-num {
     font-size: var(--memoria-font-title);
@@ -3721,24 +3941,15 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
 
 /* #18 标签胶囊 hover 反馈 */
 .memoria-tag-pill:hover {
-  background: var(--memoria-accent-subtle);
-  color: var(--interactive-accent);
+  background: var(--memoria-surface-3);
+  border-color: var(--memoria-border);
+  color: var(--memoria-text-1);
 }
 
 /* #19 月历今日格子字体加粗、颜色更醒目 */
 .memoria-cal-cell.is-today .memoria-cal-num {
   font-weight: 700;
-  color: var(--interactive-accent);
-}
-
-/* #20 搜索框在深色主题下有更清晰的背景对比 */
-.memoria-search-wrap {
-  background: var(--background-secondary);
-}
-
-/* 卡片之间的节奏感（#6：日期组内的卡片垂直间距） */
-.memoria-day-group .memoria-card + .memoria-card {
-  margin-top: 8px;
+  color: var(--memoria-accent-text);
 }
 
 /* ==================== v1.4.0 → v1.4.1: 每日打卡进度条 ==================== */
@@ -3747,26 +3958,26 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   display: flex;
   align-items: center;
   gap: 4px;
-  margin: 4px 12px 10px;
-  padding: 2px 0;
-  /* 作为 overview 和 "视图" 列表之间的分隔；底部加一点 margin 和视图列表拉开距离 */
+  margin: 6px 0 0;
+  padding: 0;
+  /* 作为 overview 和 "视图" 列表之间的细线分隔 */
 }
 
 /* 进度条本体（可点击跳今天） */
 .memoria-daily-goal {
   flex: 1;
   min-width: 0;
-  padding: 4px 4px;
+  padding: 4px 2px;
   cursor: pointer;
   border-radius: var(--memoria-radius-xs);
   transition: background var(--memoria-motion);
 }
 .memoria-daily-goal:hover {
-  background: var(--background-modifier-hover);
+  background: var(--memoria-surface-3);
 }
 .memoria-daily-goal-bar {
-  height: 4px;
-  background: var(--background-modifier-border);
+  height: 2px;
+  background: var(--memoria-border-subtle);
   border-radius: var(--memoria-radius-cell);
   overflow: hidden;
   position: relative;
@@ -3835,10 +4046,10 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
    *   - 这样 task-list 的 ul / li / checkbox 完全不需要任何额外样式，
    *     折叠/未折叠两态共享相同样式 → 视觉位置 100% 一致。
    */
-  margin-left: -18px;
-  margin-right: -18px;
-  padding-left: 18px;
-  padding-right: 18px;
+  margin-left: -12px;
+  margin-right: -12px;
+  padding-left: 12px;
+  padding-right: 12px;
 }
 /* 底部渐变淡出遮罩，从 body 背景色过渡到透明
    注意：卡片实际背景是 --background-primary-alt，fallback --background-secondary
@@ -3857,20 +4068,27 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 64px;
+  height: 56px;
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    var(--background-primary-alt, var(--background-secondary)) 100%
+    var(--memoria-surface-1) 100%
   );
   pointer-events: none;
 }
-/* 置顶卡片用 accent 混色背景，遮罩也要跟着变 */
+.memoria-card:hover .memoria-card-body.is-collapsed::after {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    var(--memoria-surface-2) 100%
+  );
+}
+/* 置顶卡片用淡淡的暖黄底色，遮罩也要跟着变 */
 .memoria-card.is-pinned .memoria-card-body.is-collapsed::after {
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    var(--background-primary-alt, var(--background-secondary)) 100%
+    var(--memoria-pin-bg) 100%
   );
 }
 
@@ -3934,11 +4152,12 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
      卡片可视宽度，margin-left: auto 让 fit-content 的按钮整块右对齐 —— 永远
      视觉对齐到卡片右下角，不论有没有图、有没有折叠。 */
 .memoria-card > .memoria-collapse-toggle {
-  display: block;
+  grid-column: 2;
+  grid-row: 3;
+  justify-self: start;
+  display: inline-flex;
   width: fit-content;
-  margin-top: 4px;
-  margin-left: auto;  /* 块级右对齐到卡片右边缘 */
-  margin-right: 0;
+  margin: 4px 0 0;
 }
 
 
@@ -4145,26 +4364,25 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
  *   前三档用 green 3/4/5 的浅底，保证日期数字始终清晰；
  *   最活跃的一天用实色 accent，作为整月的视觉锚点。 */
 .memoria-year-day.has-memo.level-1 {
-  background: var(--memoria-green-3);
+  background: var(--memoria-heat-1);
   color: var(--memoria-text-1);
 }
 .memoria-year-day.has-memo.level-2 {
-  background: var(--memoria-green-4);
+  background: var(--memoria-heat-2);
   color: var(--memoria-text-1);
 }
 .memoria-year-day.has-memo.level-3 {
-  background: var(--memoria-green-5);
+  background: var(--memoria-heat-3);
   color: var(--memoria-text-1);
 }
 .memoria-year-day.has-memo.level-4 {
-  background: var(--memoria-accent-solid);
-  color: var(--memoria-accent-contrast);
+  background: var(--memoria-heat-4);
+  color: var(--memoria-heat-4-contrast);
 }
 
 .memoria-year-day.has-memo:hover {
-  /* v1.4.7: 发光环同步缩小（配合 20px 圆点） */
-  box-shadow: 0 0 0 1.5px var(--background-secondary),
-    0 0 0 3px var(--interactive-accent);
+  outline: 1.5px solid var(--memoria-ink-border);
+  outline-offset: 1.5px;
 }
 
 /* 今天：不管有没有笔记都要明显标记 */
@@ -4174,9 +4392,8 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   font-weight: 600;
 }
 .memoria-year-day.is-today.has-memo {
-  /* 有笔记又是今天：双环效果 */
-  box-shadow: 0 0 0 1.5px var(--background-secondary),
-    0 0 0 3px var(--interactive-accent);
+  outline: 1.5px solid var(--memoria-accent-solid);
+  outline-offset: 1.5px;
 }
 
 /* ---- 底部小统计行 ---- */
@@ -4248,7 +4465,16 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
  * 真要按面板细分档位就得上容器查询，那需要 iOS 16+。 */
 .is-narrow-pane .memoria-stats-view .mstat-overview {
   grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
+  gap: 0;
+}
+.is-narrow-pane .memoria-stats-view .mstat-bignum {
+  padding: 14px 10px;
+}
+.is-narrow-pane .memoria-stats-view .mstat-bignum:nth-child(2n) {
+  border-right: none;
+}
+.is-narrow-pane .memoria-stats-view .mstat-bignum:nth-child(-n+2) {
+  border-bottom: 1px solid var(--memoria-border-subtle);
 }
 .is-narrow-pane .memoria-stats-view .mstat-hbar-row {
   grid-template-columns: 22px 110px 1fr 30px;
@@ -4292,7 +4518,7 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   height: 2em;
 }
 .memoria-list.is-compact .memoria-card {
-  padding: 10px 14px;
+  padding: 10px 12px;
 }
 .memoria-list.is-compact .memoria-img-grid {
   max-height: 80px;
@@ -4311,15 +4537,17 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   margin-left: 0;
 }
 
-/* Vim 选中态 */
+/* Vim 选中态：墨线框 + 极浅暖黄底色 */
 .memoria-card.is-vim-selected {
-  outline: 2px solid var(--interactive-accent);
-  outline-offset: -2px;
+  background: var(--memoria-accent-subtle);
+  outline: 1px solid var(--memoria-ink-border);
+  outline-offset: -1px;
 }
 
 .memoria-card.is-located {
-  border-color: var(--memoria-accent-border);
   background: var(--memoria-accent-subtle);
+  outline: 1px solid var(--memoria-accent-border);
+  outline-offset: -1px;
 }
 
 /* 鐑姏鍥惧寮?tooltip */
@@ -5082,8 +5310,8 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   inset: 0 auto 0 0;
   width: min(280px, 88%);
   max-height: none;
-  padding: 16px 10px 24px;
-  border-right: 0.5px solid var(--background-modifier-border);
+  padding: 16px 14px 24px;
+  border-right: 1px solid var(--memoria-border-subtle);
   opacity: 1;
   transform: translateX(-100%);
   transition: transform var(--memoria-motion);
@@ -5125,7 +5353,11 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   font-size: var(--memoria-font-body);
 }
 .memoria-root.memoria-narrow-panel .memoria-brand {
-  display: none;
+  display: inline-flex;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .memoria-root.memoria-narrow-panel .memoria-topbar-tools {
   grid-area: 1 / 3;
@@ -5165,7 +5397,44 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   padding: 0 10px 16px;
 }
 .memoria-root.memoria-narrow-panel .memoria-card {
-  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 6px;
+}
+.memoria-root.memoria-narrow-panel .memoria-card-time-col {
+  order: 1;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 0;
+}
+.memoria-root.memoria-narrow-panel .memoria-card-body {
+  order: 2;
+}
+.memoria-root.memoria-narrow-panel .memoria-card .memoria-img-grid {
+  order: 3;
+  margin-top: 4px;
+}
+.memoria-root.memoria-narrow-panel .memoria-card > .memoria-collapse-toggle {
+  order: 4;
+  align-self: flex-start;
+}
+.memoria-root.memoria-narrow-panel .memoria-card-aside {
+  order: 5;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+.memoria-root.memoria-narrow-panel .memoria-card-tags {
+  justify-content: flex-start;
+}
+.memoria-root.memoria-narrow-panel .memoria-card-actions {
+  opacity: 1;
 }
 .memoria-root.memoria-narrow-panel .memoria-card-body {
   overflow-wrap: anywhere;
@@ -5281,7 +5550,7 @@ body.sc-style-context-background-image
 }
 
 /* ================== AI 洞察（独立页面） ================== */
-/* 只用 Slate 面板 + Green 强调：范围与视角是"设置"，结果才是内容。
+/* Warm Parchment 面板 + Canary & Ink 强调：范围与视角是"设置"，结果才是内容。
  * 页面铺满工作区，内容列宽沿用原来弹窗的 760 / 880 / 1040。 */
 .workspace-leaf-content[data-type="memoria-insight-view"] .view-content {
   padding: 0;
@@ -5499,7 +5768,7 @@ body.sc-style-context-background-image
   height: auto;
   min-height: 44px;
   padding: 10px 36px 10px 12px;
-  border: none;
+  border: 1px solid transparent;
   border-radius: var(--memoria-radius-control);
   background: transparent;
   color: var(--memoria-text-1);
@@ -5509,13 +5778,17 @@ body.sc-style-context-background-image
   cursor: pointer;
   transition:
     background var(--memoria-motion),
+    border-color var(--memoria-motion),
     color var(--memoria-motion);
 }
 .memoria-insight-view button.memoria-insight-perspective:hover {
-  background: var(--memoria-surface-2);
+  background: var(--memoria-surface-3);
+  border-color: var(--memoria-border-subtle);
 }
 .memoria-insight-view button.memoria-insight-perspective.is-active {
-  background: var(--memoria-accent-subtle);
+  background: var(--memoria-accent-fill);
+  border-color: var(--memoria-ink-border);
+  color: var(--memoria-accent-on-fill);
 }
 .memoria-insight-view button.memoria-insight-perspective:disabled {
   opacity: 0.6;
@@ -5538,7 +5811,7 @@ body.sc-style-context-background-image
   stroke-width: 1.7;
 }
 .memoria-insight-perspective.is-active .memoria-insight-perspective-icon {
-  color: var(--memoria-accent-text);
+  color: var(--memoria-accent-on-fill);
 }
 .memoria-insight-perspective-name {
   display: flex;
@@ -5583,9 +5856,14 @@ body.sc-style-context-background-image
   min-width: 0;
 }
 .memoria-insight-perspective.is-active .memoria-insight-perspective-name {
-  color: var(--memoria-accent-deep);
+  color: var(--memoria-accent-on-fill);
+}
+.memoria-insight-perspective.is-active .memoria-insight-perspective-desc {
+  color: var(--memoria-accent-on-fill);
+  opacity: 0.85;
 }
 .memoria-insight-perspective.is-active .memoria-insight-perspective-check {
+  color: var(--memoria-accent-on-fill);
   opacity: 1;
 }
 
@@ -6037,8 +6315,11 @@ body.sc-style-context-background-image
 }
 .memoria-insight-result blockquote {
   margin: 0.6em 0;
-  padding-left: 12px;
-  border-left: 0.5px solid var(--memoria-border);
+  padding: 8px 14px;
+  background: var(--memoria-surface-3);
+  border-top: 1px solid var(--memoria-border-subtle);
+  border-bottom: 1px solid var(--memoria-border-subtle);
+  border-left: none;
   color: var(--memoria-text-2);
 }
 .memoria-insight-result hr {

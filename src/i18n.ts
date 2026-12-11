@@ -42,6 +42,10 @@ const zhCN: Dict = {
   "sidebar.section.search": "筛选",
   "sidebar.section.years": "年份",
   "sidebar.section.tags": "标签",
+  "sidebar.filtersExpand": "展开",
+  "sidebar.filtersCollapse": "收起",
+  "sidebar.collapse": "收起侧栏",
+  "sidebar.statsSummary": "{memos} 条 · {tags} 标签 · {days} 天",
 
   // 输入框
   "input.placeholder": "此刻，你在想什么？",
@@ -64,6 +68,7 @@ const zhCN: Dict = {
 
   // 笔记统计
   "list.totalCount": "共 {n} 条",
+  "list.groupCount": "{n} 条",
   "list.dailyGoalProgress": "目标 {goal} 条，已记 {done} 条",
   "list.dailyGoalDone": "目标 {goal} 条，当前已完成 {done} 条",
   "list.dailyGoalExceed": "目标 {goal} 条，当前已完成 {done} 条（超额 {extra}）",
@@ -250,7 +255,9 @@ const zhCN: Dict = {
   "card.copyLink": "复制链接",
   "card.copySource": "复制原文",
   "card.exportImage": "保存图片",
-  "card.openSource": "打开原文",  "card.exportMd": "导出为 Markdown",
+  "card.openSource": "打开原文",
+  "card.backlinks": "{n} 引用",
+  "card.exportMd": "导出为 Markdown",
   "card.exportHtml": "导出为 HTML",
   "card.exportJson": "导出为 JSON",
   "card.exportTooltip": "导出当前筛选结果",
@@ -663,6 +670,10 @@ const enUS: Dict = {
   "sidebar.section.search": "Filters",
   "sidebar.section.years": "Years",
   "sidebar.section.tags": "Tags",
+  "sidebar.filtersExpand": "Show",
+  "sidebar.filtersCollapse": "Hide",
+  "sidebar.collapse": "Collapse sidebar",
+  "sidebar.statsSummary": "{memos} notes · {tags} tags · {days} days",
 
   // Input
   "input.placeholder": "What's on your mind?",
@@ -685,6 +696,7 @@ const enUS: Dict = {
 
   // List stats
   "list.totalCount": "{n} memos",
+  "list.groupCount": "{n}",
   "list.dailyGoalProgress": "Goal {goal}, done {done}",
   "list.dailyGoalDone": "Goal {goal}, done {done}",
   "list.dailyGoalExceed": "Goal {goal}, done {done} (+{extra} over)",
@@ -872,6 +884,7 @@ const enUS: Dict = {
   "card.copySource": "Copy source",
   "card.exportImage": "Save as image",
   "card.openSource": "Open source file",
+  "card.backlinks": "{n} links",
   "card.exportMd": "Export as Markdown",
   "card.exportHtml": "Export as HTML",
   "card.exportJson": "Export as JSON",
