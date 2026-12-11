@@ -1277,12 +1277,13 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   height: 13px;
 }
 
-/* 三列瑞士索引台账条目（左时间列 + 中正文流 + 右索引列） */
+/* 两列瑞士编辑台账条目（左时间列 + 右全宽内容与脚标流） */
 .memoria-card {
+  position: relative;
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr) 136px;
+  grid-template-columns: 64px minmax(0, 1fr);
   column-gap: 16px;
-  row-gap: 6px;
+  row-gap: 4px;
   align-items: start;
   padding: 14px 12px;
   margin: 0;
@@ -1338,15 +1339,18 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   font-variant-numeric: tabular-nums;
   line-height: 1.3;
 }
-.memoria-card-aside {
-  grid-column: 3;
-  grid-row: 1 / span 3;
+.memoria-card-foot {
+  grid-column: 2;
+  grid-row: 4;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-  text-align: right;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 10px;
   min-width: 0;
+}
+.memoria-card-foot.is-actions-only {
+  display: contents;
 }
 .memoria-root button.memoria-card-backlink {
   display: inline-flex;
@@ -1354,8 +1358,8 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   gap: 3px;
   height: auto;
   line-height: 1.4;
-  padding: 2px 5px;
-  border: none;
+  padding: 2px 6px;
+  border: 1px solid transparent;
   border-radius: var(--memoria-radius-xs);
   background: transparent;
   box-shadow: none;
@@ -1364,10 +1368,23 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transition: background var(--memoria-motion);
+  transition:
+    background var(--memoria-motion),
+    border-color var(--memoria-motion),
+    color var(--memoria-motion);
+}
+.memoria-card-tags + .memoria-card-backlink {
+  margin-left: auto;
 }
 .memoria-root button.memoria-card-backlink:hover {
-  background: var(--memoria-surface-4);
+  background: var(--memoria-surface-3);
+  border-color: var(--memoria-border-subtle);
+  color: var(--memoria-text-1);
+}
+.memoria-root button.memoria-card-backlink.is-expanded {
+  background: var(--memoria-accent-fill);
+  border-color: var(--memoria-ink-border);
+  color: var(--memoria-accent-on-fill);
 }
 .memoria-card-backlink-icon {
   display: inline-flex;
@@ -1377,29 +1394,305 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   width: 12px;
   height: 12px;
 }
-/* 卡片的操作按钮在触屏上一直显示：没有 hover 就没有第二次机会。
-   宽度断点管不到平板，所以这里按输入方式判断。 */
-.memoria-card-actions {
+
+/* 原地双标签脚标抽屉：被引用（L1 确定引用） | 相关笔记（L2 联想探索） */
+.memoria-connections-drawer {
+  grid-column: 2;
+  grid-row: 5;
+  min-width: 0;
+  margin-top: 10px;
+  padding: 8px 12px 10px;
+  background: var(--memoria-surface-2);
+  border-top: 1px solid var(--memoria-border-strong);
+  border-bottom: 1px solid var(--memoria-border-subtle);
+  border-radius: var(--memoria-radius-cell);
+}
+.memoria-connections-head {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 0;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--memoria-border-subtle);
+}
+.memoria-connections-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.memoria-root button.memoria-connections-tab {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  height: auto;
+  line-height: 1.4;
+  padding: 2px 0 7px;
+  margin-bottom: -1px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--memoria-text-3);
+  font-size: var(--memoria-font-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    border-color var(--memoria-motion),
+    color var(--memoria-motion);
+}
+.memoria-root button.memoria-connections-tab:hover {
+  background: transparent;
+  color: var(--memoria-text-1);
+}
+.memoria-root button.memoria-connections-tab.is-active {
+  background: transparent;
+  border-bottom-color: var(--memoria-ink-border);
+  color: var(--memoria-text-1);
+  font-weight: 600;
+}
+.memoria-connections-single-title {
+  padding: 2px 0 7px;
+  font-size: var(--memoria-font-xs);
+  font-weight: 600;
+  color: var(--memoria-text-1);
+}
+.memoria-root button.memoria-connections-close {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin-bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--memoria-radius-xs);
+  background: transparent;
+  box-shadow: none;
+  color: var(--memoria-text-3);
+  cursor: pointer;
+  transition:
+    background var(--memoria-motion),
+    color var(--memoria-motion);
+}
+.memoria-root button.memoria-connections-close:hover {
+  background: var(--memoria-surface-3);
+  color: var(--memoria-text-1);
+}
+.memoria-root button.memoria-connections-close .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+.memoria-connections-list {
+  display: flex;
+  flex-direction: column;
   gap: 2px;
-  margin-top: auto;
+}
+.memoria-connections-group-head {
+  margin-top: 6px;
+  padding: 2px 6px 4px;
+  border-bottom: 1px solid var(--memoria-border-subtle);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--memoria-text-3);
+  letter-spacing: 0.03em;
+}
+.memoria-connections-group-head:first-child {
+  margin-top: 0;
+}
+.memoria-root button.memoria-connections-item {
+  -webkit-appearance: none;
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  width: 100%;
+  height: auto;
+  padding: 7px 8px;
+  border: none;
+  border-radius: var(--memoria-radius-xs);
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+  transition: background var(--memoria-motion);
+}
+.memoria-root button.memoria-connections-item:hover {
+  background: var(--memoria-surface-3);
+}
+.memoria-root button.memoria-connections-item:focus-visible {
+  outline: 1.5px solid var(--memoria-ink-border);
+  outline-offset: -1px;
+}
+.memoria-connections-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.memoria-connections-kind {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: var(--memoria-radius-cell);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.memoria-connections-kind.is-memo {
+  background: var(--memoria-accent-subtle);
+  color: var(--memoria-accent-text);
+}
+.memoria-connections-kind.is-insight {
+  background: var(--memoria-accent-fill);
+  color: var(--memoria-accent-on-fill);
+}
+.memoria-connections-kind.is-note {
+  background: var(--memoria-surface-4);
+  color: var(--memoria-text-2);
+}
+.memoria-connections-item-title {
+  font-size: var(--memoria-font-xs);
+  font-weight: 600;
+  color: var(--memoria-text-1);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memoria-connections-item-folder {
+  font-size: 11px;
+  color: var(--memoria-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.memoria-connections-item-excerpt {
+  font-size: var(--memoria-font-xs);
+  line-height: 1.5;
+  color: var(--memoria-text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.memoria-connections-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+.memoria-connections-chip {
+  padding: 1px 6px;
+  border-radius: var(--memoria-radius-xs);
+  font-size: 11px;
+  color: var(--memoria-text-2);
+  background: var(--memoria-surface-4);
+}
+.memoria-connections-chip.is-tag,
+.memoria-connections-chip.is-link,
+.memoria-connections-chip.is-semantic {
+  color: var(--memoria-accent-text);
+}
+.memoria-connections-empty {
+  padding: 12px 4px;
+  font-size: var(--memoria-font-xs);
+  color: var(--memoria-text-2);
+  text-align: center;
+}
+.memoria-connections-foot {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--memoria-border-subtle);
+  font-size: 11px;
+  color: var(--memoria-text-3);
+}
+body.is-mobile .memoria-root .memoria-card-foot.is-actions-only {
+  display: flex;
+}
+body.is-mobile .memoria-root .memoria-card-tags + .memoria-card-backlink {
+  margin-left: 0;
+}
+body.is-mobile .memoria-root .memoria-card-actions {
+  position: static;
+  margin-left: auto;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  opacity: 1;
+  pointer-events: auto;
+}
+body.is-mobile .memoria-root button.memoria-connections-item {
+  min-height: 44px;
+  padding: 9px 10px;
+}
+body.is-mobile .memoria-root button.memoria-connections-tab {
+  min-height: 34px;
+  padding: 6px 2px 8px;
+}
+body.is-mobile .memoria-root button.memoria-connections-close {
+  width: 34px;
+  height: 34px;
+}
+/* 桌面端：hover / focus 时浮于卡片右上角，省出底部垂直节奏；
+   触屏没有 hover，在下方触屏/窄栏规则里回到脚标流末尾常驻。 */
+.memoria-card-actions {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 2px;
+  background: var(--memoria-surface-2);
+  border: 1px solid var(--memoria-border-subtle);
+  border-radius: var(--memoria-radius-control);
+  box-shadow: 0 4px 12px -4px var(--memoria-black-a-4);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--memoria-motion);
 }
 .memoria-card:hover .memoria-card-actions,
 .memoria-card:focus-within .memoria-card-actions {
   opacity: 1;
+  pointer-events: auto;
+}
+.memoria-root button.memoria-icon-btn.memoria-card-related.is-active {
+  background: var(--memoria-accent-subtle);
+  color: var(--memoria-accent-text);
 }
 @media (hover: none) {
+  .memoria-card-foot.is-actions-only {
+    display: flex;
+  }
+  .memoria-card-tags + .memoria-card-backlink {
+    margin-left: 0;
+  }
   .memoria-card-actions {
+    position: static;
+    margin-left: auto;
+    padding: 0;
+    background: transparent;
+    border: none;
+    box-shadow: none;
     opacity: 1;
+    pointer-events: auto;
   }
 }
 .memoria-card-body {
   grid-column: 2;
   grid-row: 1;
   min-width: 0;
-  max-width: 68ch;
   font-size: var(--memoria-font-body);
   line-height: 1.66;
   color: var(--text-normal);
@@ -1703,7 +1996,7 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 4px;
   margin-top: 0;
 }
@@ -2157,72 +2450,6 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   width: var(--memoria-mirror-width);
 }
 
-/* ================== 相关笔记弹窗 ================== */
-.memoria-related-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 12px;
-  max-height: min(60vh, 520px);
-  overflow-y: auto;
-}
-.memoria-related-item {
-  padding: 10px 12px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--memoria-radius-control);
-  background: var(--background-secondary);
-  cursor: pointer;
-}
-.memoria-related-item:hover {
-  background: var(--background-modifier-hover);
-}
-.memoria-related-meta {
-  font-size: var(--memoria-font-xs);
-  color: var(--text-muted);
-}
-.memoria-related-text {
-  margin-top: 4px;
-  font-size: var(--memoria-font-body);
-  line-height: 1.55;
-  color: var(--text-normal);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  white-space: pre-wrap;
-}
-.memoria-related-reasons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-.memoria-related-chip {
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: var(--memoria-font-xs);
-  color: var(--text-muted);
-  background: var(--background-modifier-hover);
-}
-.memoria-related-chip.is-tag,
-.memoria-related-chip.is-link,
-.memoria-related-chip.is-semantic {
-  color: var(--text-accent);
-}
-.memoria-related-empty {
-  padding: 18px 4px;
-  font-size: var(--memoria-font-body);
-  color: var(--text-muted);
-  text-align: center;
-}
-.memoria-related-foot {
-  margin-top: 12px;
-  padding-top: 8px;
-  border-top: 1px solid var(--background-modifier-border);
-  font-size: var(--memoria-font-xs);
-  color: var(--text-faint);
-}
-
 /* ========== Callout 与卡片协调 ========== */
 .memoria-card-body .callout {
   margin: 0.6em 0;
@@ -2322,20 +2549,34 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
     order: 4;
     align-self: flex-start;
   }
-  .memoria-card-aside {
+  .memoria-card-foot {
     order: 5;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding-top: 2px;
+    width: 100%;
+    margin-top: 6px;
+  }
+  .memoria-card-foot.is-actions-only {
+    display: flex;
   }
   .memoria-card-tags {
     justify-content: flex-start;
   }
+  .memoria-card-tags + .memoria-card-backlink {
+    margin-left: 0;
+  }
   .memoria-card-actions {
+    position: static;
+    margin-left: auto;
+    padding: 0;
+    background: transparent;
+    border: none;
+    box-shadow: none;
     opacity: 1;
+    pointer-events: auto;
+  }
+  .memoria-connections-drawer {
+    order: 6;
+    width: 100%;
+    margin-top: 4px;
   }
 }
 
@@ -2484,6 +2725,7 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   /* 操作按钮始终可见（手机没有 hover） */
   .memoria-card-actions {
     opacity: 1;
+    pointer-events: auto;
   }
   /* 统计页顶部统计条字体缩小 */
   .memoria-stats {
@@ -3876,27 +4118,9 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
  * v1.1.19 新增样式
  * ================================================================ */
 
-/* —— 卡片 hover 引用按钮（次级可见，从 ⋯ 菜单提到表面） —— */
-.memoria-card-quote {
-  opacity: 0;
-  transition: opacity var(--memoria-motion);
-}
-.memoria-card:hover .memoria-card-quote {
-  opacity: 0.7;
-}
-.memoria-card-quote:hover {
-  opacity: 1;
-  color: var(--interactive-accent);
-}
 .memoria-card-quote .svg-icon {
   width: 13px;
   height: 13px;
-}
-@media (hover: none) {
-  /* 触屏没有 hover，引用按钮常显但柔和。宽度断点管不到平板。 */
-  .memoria-card-quote {
-    opacity: 0.45;
-  }
 }
 
 /* —— empty 状态跳转按钮（回顾空态）—— */
@@ -4103,27 +4327,26 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 2px 6px;
+  padding: 2px 4px 2px 0;
   background: transparent;
   border: none;
   box-shadow: none;
   border-radius: var(--memoria-radius-xs);
-  color: var(--text-faint);
+  color: var(--memoria-accent-text);
   font-size: var(--memoria-font-xs);
+  font-weight: 500;
   line-height: 1.4;
   cursor: pointer;
   transition: color var(--memoria-motion);
   letter-spacing: 0.2px;
   font-family: inherit;
-  /* margin-left:auto 在 flex 容器（tagRow）里把按钮推到最右
-     在 block 容器（body 无标签无图时）里用下面的 block 规则处理 */
-  margin-left: auto;
+  margin: 4px 0 0;
   /* 在渐变遮罩之上，避免被遮盖 */
   position: relative;
   z-index: 2;
 }
 .memoria-root button.memoria-collapse-toggle:hover {
-  color: var(--interactive-accent);
+  color: var(--memoria-text-1);
   background: transparent;
 }
 .memoria-root button.memoria-collapse-toggle:focus,
@@ -5421,20 +5644,34 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   order: 4;
   align-self: flex-start;
 }
-.memoria-root.memoria-narrow-panel .memoria-card-aside {
+.memoria-root.memoria-narrow-panel .memoria-card-foot {
   order: 5;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding-top: 2px;
+  width: 100%;
+  margin-top: 6px;
+}
+.memoria-root.memoria-narrow-panel .memoria-card-foot.is-actions-only {
+  display: flex;
 }
 .memoria-root.memoria-narrow-panel .memoria-card-tags {
   justify-content: flex-start;
 }
+.memoria-root.memoria-narrow-panel .memoria-card-tags + .memoria-card-backlink {
+  margin-left: 0;
+}
 .memoria-root.memoria-narrow-panel .memoria-card-actions {
+  position: static;
+  margin-left: auto;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   opacity: 1;
+  pointer-events: auto;
+}
+.memoria-root.memoria-narrow-panel .memoria-connections-drawer {
+  order: 6;
+  width: 100%;
+  margin-top: 4px;
 }
 .memoria-root.memoria-narrow-panel .memoria-card-body {
   overflow-wrap: anywhere;

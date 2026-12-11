@@ -39,9 +39,15 @@ import { openInsightPage } from "./ai/insight-open";
 import { loadInsightRecords, stripLeadingTitle } from "./ai/insight-file";
 import { decorateSourceLinks, dismissCitationPreview } from "./ai/citation-ui";
 import type { InsightScopeFilter, ScopeType } from "./ai/scope";
+import { cleanMemoText } from "./ai/retrieve";
 import { buildLexicalIndex, findRelated, type LexicalIndex } from "./ai/related";
 import { SemanticIndex, embeddingConfig } from "./ai/embedding";
-import { RelatedNotesModal } from "./related-modal";
+import {
+  buildBacklinksMap,
+  extractBacklinkContext,
+  formatExcerptLinks,
+  type BacklinkEntry,
+} from "./backlinks";
 import { bindMobileNavbarClearance, isNarrowPane, NARROW_PANE_WIDTH, visibleViewport } from "./mobile-navbar";
 
 interface Filter {
@@ -175,6 +181,7 @@ export class MemoriaView extends ItemView {
    *         行为与 innerHTML 一致） */
   private mdCache = new Map<string, DocumentFragment>();
   private static MD_CACHE_MAX = 500;
+  private connectionDrawerCleanups = new Map<HTMLElement, () => void>();
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -271,6 +278,7 @@ export class MemoriaView extends ItemView {
 
   async onClose(): Promise<void> {
     dismissCitationPreview();
+    this.clearConnectionDrawers();
     this.layoutObserver?.disconnect();
     this.layoutObserver = null;
     this.sidebarToggleEl = null;
@@ -3065,7 +3073,15 @@ export class MemoriaView extends ItemView {
     }
     return result;
   }
+  private clearConnectionDrawers(): void {
+    for (const cleanup of this.connectionDrawerCleanups.values()) {
+      cleanup();
+    }
+    this.connectionDrawerCleanups.clear();
+  }
+
   private renderList(): void {
+    this.clearConnectionDrawers();
     this.listEl.empty();
     this.childComponent.unload();
     this.childComponent = new Component();
@@ -3080,7 +3096,7 @@ export class MemoriaView extends ItemView {
 
     const memos = this.getFilteredMemos();
     this.syncContextHeader(memos.length);
-    const backlinkCounts = this.getBacklinkCounts();
+    const backlinksMap = this.getBacklinksMap();
 
     const isReview =
       this.filter.preset === "random" || this.filter.preset === "on-this-day";
@@ -3183,7 +3199,7 @@ export class MemoriaView extends ItemView {
         text: t("list.groupCount", { n: pinnedMemos.length }),
       });
       for (const m of pinnedMemos) {
-        this.renderMemoCard(pinGroup, m, backlinkCounts.get(m.file) ?? 0, false);
+        this.renderMemoCard(pinGroup, m, backlinksMap.get(m.file) ?? [], false);
       }
     }
 
@@ -3225,7 +3241,7 @@ export class MemoriaView extends ItemView {
         text: t("list.groupCount", { n: dayTotalMap.get(date) ?? list.length }),
       });
       for (const m of list) {
-        this.renderMemoCard(group, m, backlinkCounts.get(m.file) ?? 0, true);
+        this.renderMemoCard(group, m, backlinksMap.get(m.file) ?? [], true);
       }
     }
 
@@ -3269,7 +3285,7 @@ export class MemoriaView extends ItemView {
     const slice = allMemos.slice(prevLimit, newLimit).filter((m) => !m.isPinned);
     if (slice.length === 0) return;
 
-    const backlinkCounts = this.getBacklinkCounts();
+    const backlinksMap = this.getBacklinksMap();
     const dayTotalMap = new Map<string, number>();
     for (const m of allMemos) {
       if (m.isPinned) continue;
@@ -3303,7 +3319,7 @@ export class MemoriaView extends ItemView {
       // 如果第一个新日期 === 最后一个已渲染 group 的日期 → 合并进去
       if (isFirstGroup && lastGroup && date === lastGroupDate) {
         for (const m of list) {
-          this.renderMemoCard(lastGroup, m, backlinkCounts.get(m.file) ?? 0, true);
+          this.renderMemoCard(lastGroup, m, backlinksMap.get(m.file) ?? [], true);
         }
       } else {
         const group = this.listEl.createDiv({ cls: "memoria-day-group" });
@@ -3320,7 +3336,7 @@ export class MemoriaView extends ItemView {
           text: t("list.groupCount", { n: dayTotalMap.get(date) ?? list.length }),
         });
         for (const m of list) {
-          this.renderMemoCard(group, m, backlinkCounts.get(m.file) ?? 0, true);
+          this.renderMemoCard(group, m, backlinksMap.get(m.file) ?? [], true);
         }
       }
       isFirstGroup = false;
@@ -3392,24 +3408,18 @@ export class MemoriaView extends ItemView {
     this.contextCountEl.setText(count.toLocaleString());
   }
 
-  private getBacklinkCounts(): Map<string, number> {
-    const counts = new Map<string, number>();
-    const resolved = this.app?.metadataCache?.resolvedLinks;
-    if (!resolved) return counts;
-    for (const [source, targets] of Object.entries(resolved)) {
-      for (const target of Object.keys(targets)) {
-        if (source !== target) {
-          counts.set(target, (counts.get(target) ?? 0) + 1);
-        }
-      }
-    }
-    return counts;
+  private getBacklinksMap(): Map<string, BacklinkEntry[]> {
+    return buildBacklinksMap(
+      this.app?.metadataCache?.resolvedLinks,
+      this.store.getAll(),
+      this.settings.folder
+    );
   }
 
   private renderMemoCard(
     parent: HTMLElement,
     memo: Memo,
-    backlinkCount = 0,
+    backlinks: BacklinkEntry[] = [],
     inDayGroup = false
   ): void {
     const card = parent.createDiv({
@@ -3424,7 +3434,12 @@ export class MemoriaView extends ItemView {
     card.addEventListener("dblclick", (e) => {
       if (Platform.isMobile) return;
       const target = e.target as Element;
-      if (target.closest("a, button, input, textarea, select, img, .memoria-img-cell, .memoria-tag-pill")) return;
+      if (
+        target.closest(
+          "a, button, input, textarea, select, img, .memoria-img-cell, .memoria-tag-pill, .memoria-connections-drawer"
+        )
+      )
+        return;
       this.enterEditMode(memo);
     });
 
@@ -3537,28 +3552,14 @@ export class MemoriaView extends ItemView {
       renderImageGrid(card, images, (idx) => openLightbox(images, idx));
     }
 
-    // Col 3: 右侧索引列（反向引用计数 + 标签 + 操作按钮）
-    const aside = card.createDiv({ cls: "memoria-card-aside" });
-    if (backlinkCount > 0) {
-      const blBtn = aside.createEl("button", {
-        cls: "memoria-card-backlink",
-        attr: {
-          "aria-label": t("card.related"),
-          title: t("card.related"),
-        },
-      });
-      const blIcon = blBtn.createSpan({ cls: "memoria-card-backlink-icon" });
-      setIcon(blIcon, "arrow-up-right");
-      blBtn.createSpan({ text: t("card.backlinks", { n: backlinkCount }) });
-      blBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.openRelated(memo);
-      });
-    }
-
-    const visibleTags = tags.filter((t) => !RESERVED_TAGS.has(t));
+    // Col 2 底部脚标区（标签 + 显式反向引用 + 触屏/窄栏下的操作栏）
+    const visibleTags = tags.filter((tag) => !RESERVED_TAGS.has(tag));
+    const hasFooterMeta = visibleTags.length > 0 || backlinks.length > 0;
+    const foot = card.createDiv({
+      cls: "memoria-card-foot" + (hasFooterMeta ? "" : " is-actions-only"),
+    });
     if (visibleTags.length) {
-      const tagRow = aside.createDiv({ cls: "memoria-card-tags" });
+      const tagRow = foot.createDiv({ cls: "memoria-card-tags" });
       for (const tagName of visibleTags) {
         const pill = tagRow.createSpan({
           cls: "memoria-tag-pill",
@@ -3573,15 +3574,66 @@ export class MemoriaView extends ItemView {
       }
     }
 
-    const actions = aside.createDiv({ cls: "memoria-card-actions" });
+    if (backlinks.length > 0) {
+      const aria =
+        backlinks.length === 1
+          ? t("card.backlinksOneAria", { title: backlinks[0].title })
+          : t("card.backlinksAria", { n: backlinks.length });
+      const blBtn = foot.createEl("button", {
+        cls: "memoria-card-backlink",
+        attr: {
+          type: "button",
+          "aria-expanded": "false",
+          "aria-label": aria,
+          title: aria,
+        },
+      });
+      const blIcon = blBtn.createSpan({ cls: "memoria-card-backlink-icon" });
+      setIcon(blIcon, "arrow-down-left");
+      blBtn.createSpan({
+        text:
+          backlinks.length === 1
+            ? t("card.backlinkOne")
+            : t("card.backlinks", { n: backlinks.length }),
+      });
+      blBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (backlinks.length === 1 && (e.ctrlKey || e.metaKey)) {
+          this.openBacklinkEntry(backlinks[0], memo.file, true);
+          return;
+        }
+        this.openConnectionsDrawer(card, memo, backlinks, "backlinks", false);
+      });
+    }
+
+    const actions = foot.createDiv({ cls: "memoria-card-actions" });
     const quoteBtn = actions.createEl("button", {
       cls: "memoria-icon-btn memoria-card-quote",
-      attr: { "aria-label": t("toolbar.quote") },
+      attr: {
+        type: "button",
+        "aria-label": t("toolbar.quote"),
+        title: t("toolbar.quote"),
+      },
     });
     setIcon(quoteBtn, "quote");
     quoteBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.quoteMemo(memo);
+    });
+
+    const relatedBtn = actions.createEl("button", {
+      cls: "memoria-icon-btn memoria-card-related",
+      attr: {
+        type: "button",
+        "aria-expanded": "false",
+        "aria-label": t("card.related"),
+        title: t("card.related"),
+      },
+    });
+    setIcon(relatedBtn, "network");
+    relatedBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.openConnectionsDrawer(card, memo, backlinks, "related", true);
     });
 
     if (this.settings.aiEnabled) {
@@ -3969,13 +4021,7 @@ export class MemoriaView extends ItemView {
         .setIcon("pencil")
         .onClick(() => this.enterEditMode(memo))
     );
-    menu.addItem((item) =>
-      item
-        .setTitle(t("card.related"))
-        .setIcon("network")
-        .onClick(() => this.openRelated(memo))
-    );
-    // v1.2.1: 菜单里的"引用"已删除 —— 卡片右上角已有常驻"引用"按钮，避免重复
+    // v1.2.1: 菜单里的"引用"与"相关笔记"均已提到卡片操作栏，避免重复
     menu.addItem((item) =>
       item
         .setTitle(t("card.openSource"))
@@ -4081,22 +4127,335 @@ export class MemoriaView extends ItemView {
     return this.semanticIndex;
   }
 
-  private openRelated(memo: Memo): void {
-    const semantic = this.getSemanticIndex();
-    new RelatedNotesModal(this.app, {
-      semantic,
-      items: () =>
-        findRelated(memo, this.getRelatedIndex(), {
+  private closeConnectionsDrawer(card: HTMLElement): void {
+    const cleanup = this.connectionDrawerCleanups.get(card);
+    if (cleanup) {
+      cleanup();
+      this.connectionDrawerCleanups.delete(card);
+    }
+    card.querySelector(".memoria-connections-drawer")?.remove();
+    const blBtn = card.querySelector<HTMLButtonElement>(".memoria-card-backlink");
+    if (blBtn) {
+      blBtn.removeClass("is-expanded");
+      blBtn.setAttr("aria-expanded", "false");
+    }
+    const relatedBtn = card.querySelector<HTMLButtonElement>(".memoria-card-related");
+    if (relatedBtn) {
+      relatedBtn.removeClass("is-active");
+      relatedBtn.setAttr("aria-expanded", "false");
+    }
+  }
+
+  private openConnectionsDrawer(
+    card: HTMLElement,
+    memo: Memo,
+    backlinks: BacklinkEntry[],
+    initialTab: "backlinks" | "related",
+    scrollIntoView = false
+  ): void {
+    const tab: "backlinks" | "related" =
+      initialTab === "backlinks" && backlinks.length === 0 ? "related" : initialTab;
+
+    const existing = card.querySelector<HTMLElement>(".memoria-connections-drawer");
+    if (existing) {
+      if (existing.dataset.tab === tab) {
+        this.closeConnectionsDrawer(card);
+        return;
+      }
+      this.closeConnectionsDrawer(card);
+    }
+
+    const drawer = card.createDiv({ cls: "memoria-connections-drawer" });
+    drawer.dataset.tab = tab;
+
+    const blBtn = card.querySelector<HTMLButtonElement>(".memoria-card-backlink");
+    if (blBtn) {
+      blBtn.toggleClass("is-expanded", tab === "backlinks");
+      blBtn.setAttr("aria-expanded", tab === "backlinks" ? "true" : "false");
+    }
+    const relatedBtn = card.querySelector<HTMLButtonElement>(".memoria-card-related");
+    if (relatedBtn) {
+      relatedBtn.toggleClass("is-active", tab === "related");
+      relatedBtn.setAttr("aria-expanded", tab === "related" ? "true" : "false");
+    }
+
+    const head = drawer.createDiv({ cls: "memoria-connections-head" });
+    if (backlinks.length > 0) {
+      const tabs = head.createDiv({
+        cls: "memoria-connections-tabs",
+        attr: { role: "tablist" },
+      });
+      const backlinksTab = tabs.createEl("button", {
+        cls: "memoria-connections-tab" + (tab === "backlinks" ? " is-active" : ""),
+        text:
+          backlinks.length === 1
+            ? t("card.backlinkOne")
+            : t("card.backlinks", { n: backlinks.length }),
+        attr: {
+          type: "button",
+          role: "tab",
+          "aria-selected": tab === "backlinks" ? "true" : "false",
+        },
+      });
+      backlinksTab.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (tab !== "backlinks") {
+          this.openConnectionsDrawer(card, memo, backlinks, "backlinks", false);
+        }
+      });
+
+      const relatedTab = tabs.createEl("button", {
+        cls: "memoria-connections-tab" + (tab === "related" ? " is-active" : ""),
+        text: t("card.related"),
+        attr: {
+          type: "button",
+          role: "tab",
+          "aria-selected": tab === "related" ? "true" : "false",
+        },
+      });
+      relatedTab.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (tab !== "related") {
+          this.openConnectionsDrawer(card, memo, backlinks, "related", false);
+        }
+      });
+    } else {
+      head.createSpan({
+        cls: "memoria-connections-single-title",
+        text: t("card.related"),
+      });
+    }
+
+    const closeBtn = head.createEl("button", {
+      cls: "memoria-connections-close",
+      attr: {
+        type: "button",
+        "aria-label": t("card.connectionsClose"),
+        title: t("card.connectionsClose"),
+      },
+    });
+    setIcon(closeBtn, "x");
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.closeConnectionsDrawer(card);
+    });
+
+    const bodyEl = drawer.createDiv({ cls: "memoria-connections-body" });
+
+    if (tab === "backlinks") {
+      const list = bodyEl.createDiv({ cls: "memoria-connections-list" });
+      const kindLabels = {
+        memo: t("card.backlinksKindMemo"),
+        insight: t("card.backlinksKindInsight"),
+        note: t("card.backlinksKindNote"),
+      };
+
+      for (const entry of backlinks) {
+        const item = list.createEl("button", {
+          cls: "memoria-connections-item",
+          attr: { type: "button" },
+        });
+        const meta = item.createDiv({ cls: "memoria-connections-item-meta" });
+        meta.createSpan({
+          cls: `memoria-connections-kind is-${entry.kind}`,
+          text: kindLabels[entry.kind],
+        });
+        meta.createSpan({
+          cls: "memoria-connections-item-title",
+          text: entry.title,
+        });
+        if (entry.folder) {
+          meta.createSpan({
+            cls: "memoria-connections-item-folder",
+            text: entry.folder,
+          });
+        }
+
+        if (entry.excerpt) {
+          item.createDiv({
+            cls: "memoria-connections-item-excerpt",
+            text: entry.excerpt,
+          });
+        } else if (entry.kind !== "memo") {
+          const excerptEl = item.createDiv({
+            cls: "memoria-connections-item-excerpt",
+            text: t("card.backlinksLoading"),
+          });
+          const abstract = this.app?.vault?.getAbstractFileByPath(entry.file);
+          if (abstract instanceof TFile) {
+            void this.app.vault
+              .cachedRead(abstract)
+              .then((raw) => {
+                if (!drawer.isConnected) return;
+                const context = extractBacklinkContext(raw, memo.file);
+                if (context) {
+                  excerptEl.setText(context);
+                } else {
+                  excerptEl.remove();
+                }
+              })
+              .catch(() => {
+                if (drawer.isConnected) excerptEl.remove();
+              });
+          } else {
+            excerptEl.remove();
+          }
+        }
+
+        item.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const newLeaf = e.ctrlKey || e.metaKey || e.button === 1;
+          this.openBacklinkEntry(entry, memo.file, newLeaf);
+        });
+      }
+    } else {
+      const semantic = this.getSemanticIndex();
+      const footEl = drawer.createDiv({ cls: "memoria-connections-foot" });
+      let refreshTimer: number | null = null;
+      let unsubscribe: (() => void) | null = null;
+
+      const renderRelatedBody = () => {
+        if (!drawer.isConnected) return;
+        bodyEl.empty();
+
+        const items = findRelated(memo, this.getRelatedIndex(), {
           vectors: semantic.vectors(),
           links: this.getRelatedLinks(),
           limit: 6,
-        }),
-      openMemo: (target) => this.revealMemo({ file: target.file }),
-    }).open();
-    // sync() 内部会 ensureLoaded()，这里不必先加载。
-    void semantic.sync(this.store.getAll()).catch((err: unknown) => {
-      console.error("[Mote] Semantic index sync failed:", err);
-    });
+        });
+
+        if (items.length === 0) {
+          bodyEl.createDiv({
+            cls: "memoria-connections-empty",
+            text: t("related.empty"),
+          });
+        } else {
+          const linked = items.filter((item) => item.reasons.link !== null);
+          const suggested = items.filter((item) => item.reasons.link === null);
+          const renderRelatedItem = (
+            parent: HTMLElement,
+            item: (typeof items)[number]
+          ) => {
+            const row = parent.createEl("button", {
+              cls: "memoria-connections-item",
+              attr: { type: "button" },
+            });
+            const meta = row.createDiv({ cls: "memoria-connections-item-meta" });
+            meta.createSpan({
+              cls: "memoria-connections-item-title",
+              text: `${item.memo.date} ${item.memo.time}`,
+            });
+            const excerpt = formatExcerptLinks(cleanMemoText(item.memo.content, 160));
+            if (excerpt) {
+              row.createDiv({
+                cls: "memoria-connections-item-excerpt",
+                text: excerpt,
+              });
+            }
+            const reasons = row.createDiv({ cls: "memoria-connections-reasons" });
+            const chip = (text: string, cls = ""): void => {
+              reasons.createSpan({
+                cls: `memoria-connections-chip ${cls}`.trim(),
+                text,
+              });
+            };
+            for (const tagName of item.reasons.tags) chip(`#${tagName}`, "is-tag");
+            for (const term of item.reasons.terms) chip(term);
+            if (item.reasons.link === "out") chip(t("related.reason.out"), "is-link");
+            if (item.reasons.link === "in") chip(t("related.reason.in"), "is-link");
+            if (item.reasons.link === "both") chip(t("related.reason.both"), "is-link");
+            if (item.reasons.semantic) chip(t("related.reason.semantic"), "is-semantic");
+
+            row.addEventListener("click", (e) => {
+              e.stopPropagation();
+              this.revealMemo({ file: item.memo.file });
+            });
+          };
+
+          const list = bodyEl.createDiv({ cls: "memoria-connections-list" });
+          if (linked.length > 0 && suggested.length > 0) {
+            list.createDiv({
+              cls: "memoria-connections-group-head",
+              text: t("related.groupLinked"),
+            });
+            for (const item of linked) renderRelatedItem(list, item);
+            list.createDiv({
+              cls: "memoria-connections-group-head",
+              text: t("related.groupSuggested"),
+            });
+            for (const item of suggested) renderRelatedItem(list, item);
+          } else {
+            for (const item of items) renderRelatedItem(list, item);
+          }
+        }
+
+        const status = semantic.status();
+        if (status.state === "off") {
+          footEl.setText(t("related.semantic.off"));
+        } else if (status.state === "idle") {
+          footEl.setText(t("related.semantic.idle"));
+        } else if (status.state === "syncing") {
+          footEl.setText(
+            t("related.semantic.syncing", {
+              done: String(status.done),
+              total: String(status.total),
+            })
+          );
+        } else if (status.state === "error") {
+          footEl.setText(t("related.semantic.error", { msg: status.error ?? "" }));
+        } else {
+          footEl.setText(t("related.semantic.ready", { n: String(status.count) }));
+        }
+      };
+
+      renderRelatedBody();
+      unsubscribe = semantic.onUpdate(() => {
+        if (!drawer.isConnected || refreshTimer !== null) return;
+        refreshTimer = window.setTimeout(() => {
+          refreshTimer = null;
+          renderRelatedBody();
+        }, 400);
+      });
+      this.connectionDrawerCleanups.set(card, () => {
+        unsubscribe?.();
+        unsubscribe = null;
+        if (refreshTimer !== null) {
+          window.clearTimeout(refreshTimer);
+          refreshTimer = null;
+        }
+      });
+      void semantic.sync(this.store.getAll()).catch((err: unknown) => {
+        console.error("[Mote] Semantic index sync failed:", err);
+      });
+    }
+
+    if (scrollIntoView) {
+      drawer.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }
+
+  private openBacklinkEntry(
+    entry: BacklinkEntry,
+    sourcePath: string,
+    newLeaf: boolean
+  ): void {
+    if (entry.kind === "memo") {
+      this.revealMemo({ file: entry.file });
+      return;
+    }
+    if (entry.kind === "insight" && !newLeaf) {
+      void openInsightPage(this.app, {
+        scopeMemos: this.getInsightScopeMemos(),
+        scopeFilter: this.getInsightScopeFilter(),
+        scopeDescription: this.describeInsightScope(),
+        historyFile: entry.file,
+        keepCurrent: true,
+      }).catch((err: unknown) => {
+        console.error("[Mote] Failed to open insight:", err);
+      });
+      return;
+    }
+    void this.app.workspace.openLinkText(entry.file, sourcePath, newLeaf);
   }
 
   /**
