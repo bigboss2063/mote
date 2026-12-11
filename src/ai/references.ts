@@ -4,10 +4,10 @@
 import type { NoteReference, PromptNote } from "./types";
 import { cleanMemoText } from "./retrieve";
 
-const DEFAULT_MAX_REF_CHARS = 500;
-const DEFAULT_MAX_REFS_PER_NOTE = 3;
-const DEFAULT_MAX_REFS_TOTAL = 8;
-const DEFAULT_MAX_REF_CHARS_TOTAL = 4000;
+const DEFAULT_MAX_REF_CHARS = 1200;
+const DEFAULT_MAX_REFS_PER_NOTE = 4;
+const DEFAULT_MAX_REFS_TOTAL = 12;
+const DEFAULT_MAX_REF_CHARS_TOTAL = 12000;
 const MIN_REF_CHARS = 80;
 
 const NON_MARKDOWN =

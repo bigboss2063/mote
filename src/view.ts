@@ -11,7 +11,6 @@ import {
   TFile,
   Platform,
   debounce,
-  normalizePath,
 } from "obsidian";
 import { Memo, MemoriaSettings, MemoTarget, RESERVED_TAGS, VIEW_TYPE_MEMORIA, VIEW_TYPE_MEMORIA_STATS, VIEW_TYPE_MEMORIA_YEAR } from "./types";
 import { MemoStore } from "./store";
@@ -40,8 +39,7 @@ import { loadInsightRecords, stripLeadingTitle } from "./ai/insight-file";
 import { decorateSourceLinks, dismissCitationPreview } from "./ai/citation-ui";
 import type { InsightScopeFilter, ScopeType } from "./ai/scope";
 import { cleanMemoText } from "./ai/retrieve";
-import { buildLexicalIndex, findRelated, type LexicalIndex } from "./ai/related";
-import { SemanticIndex, embeddingConfig } from "./ai/embedding";
+import { RelatedService } from "./ai/related-service";
 import {
   buildBacklinksMap,
   extractBacklinkContext,
@@ -119,10 +117,7 @@ export class MemoriaView extends ItemView {
   private tagSuggest: TagSuggest | null = null;
   private quoteSuggest: QuoteSuggest | null = null;
   private wikiSuggest: WikiSuggest | null = null;
-  /** 相关笔记：全文索引按 store 变更版本缓存，避免每次打开都重新分词全库。 */
-  private storeVersion = 0;
-  private relatedIndexCache: { version: number; index: LexicalIndex } | null = null;
-  private semanticIndex: SemanticIndex | null = null;
+  private fallbackRelated: RelatedService | null = null;
   /** 侧栏顶部视图：热力图 / 月历 / 宠物（v2.1.0 新增 buddy）
    *  v2.0.20: 初始值从 settings.defaultOverviewMode 读（老用户默认 heatmap 不变）
    *  在 constructor 里设置实际初值，这里只给类型 */
@@ -191,6 +186,7 @@ export class MemoriaView extends ItemView {
     private plugin: {
       saveSettings(): Promise<void>;
       manifest?: { dir?: string };
+      related?: RelatedService;
     }
   ) {
     super(leaf);
@@ -225,8 +221,6 @@ export class MemoriaView extends ItemView {
     this.layoutObserver = new ResizeObserver(() => this.syncSidebarLayout());
     this.layoutObserver.observe(this.contentEl);
     this.unsubscribe = this.store.onChange(() => {
-      // 相关笔记的索引/引用图按这个版本号失效
-      this.storeVersion++;
       this.renderAll();
     });
 
@@ -4086,45 +4080,17 @@ export class MemoriaView extends ItemView {
 
   // ================= 相关笔记 =================
 
-  private getRelatedIndex(): LexicalIndex {
-    if (this.relatedIndexCache?.version !== this.storeVersion) {
-      this.relatedIndexCache = {
-        version: this.storeVersion,
-        index: buildLexicalIndex(this.store.getAll()),
-      };
+  private getRelatedService(): RelatedService {
+    if (this.plugin.related) return this.plugin.related;
+    if (!this.fallbackRelated) {
+      this.fallbackRelated = new RelatedService(
+        this.app,
+        this.store,
+        this.settings,
+        () => this.plugin.manifest?.dir ?? `${this.app.vault.configDir}/plugins/mote`
+      );
     }
-    return this.relatedIndexCache.index;
-  }
-
-  /** 用 Obsidian 已解析的链接表，避免自己解析 [[...]]（含别名/相对路径）。 */
-  private getRelatedLinks(): Map<string, Set<string>> {
-    const files = new Set(this.store.getAll().map((memo) => memo.file));
-    const links = new Map<string, Set<string>>();
-    for (const [source, targets] of Object.entries(this.app.metadataCache.resolvedLinks)) {
-      if (!files.has(source)) continue;
-      const set = new Set(Object.keys(targets).filter((target) => files.has(target)));
-      if (set.size > 0) links.set(source, set);
-    }
-    return links;
-  }
-
-  private getSemanticIndex(): SemanticIndex {
-    if (!this.semanticIndex) {
-      const dir = this.plugin.manifest?.dir ?? `${this.app.vault.configDir}/plugins/mote`;
-      const cacheFile = normalizePath(`${dir}/embeddings.json`);
-      this.semanticIndex = new SemanticIndex({
-        config: () => embeddingConfig(this.settings),
-        load: async () => {
-          try {
-            return await this.app.vault.adapter.read(cacheFile);
-          } catch {
-            return null;
-          }
-        },
-        save: (data) => this.app.vault.adapter.write(cacheFile, data),
-      });
-    }
-    return this.semanticIndex;
+    return this.fallbackRelated;
   }
 
   private closeConnectionsDrawer(card: HTMLElement): void {
@@ -4309,7 +4275,8 @@ export class MemoriaView extends ItemView {
         });
       }
     } else {
-      const semantic = this.getSemanticIndex();
+      const related = this.getRelatedService();
+      const semantic = related.getSemanticIndex();
       const footEl = drawer.createDiv({ cls: "memoria-connections-foot" });
       let refreshTimer: number | null = null;
       let unsubscribe: (() => void) | null = null;
@@ -4318,9 +4285,8 @@ export class MemoriaView extends ItemView {
         if (!drawer.isConnected) return;
         bodyEl.empty();
 
-        const items = findRelated(memo, this.getRelatedIndex(), {
-          vectors: semantic.vectors(),
-          links: this.getRelatedLinks(),
+        const items = related.findForMemo(memo, {
+          mode: "card",
           limit: 6,
         });
 
@@ -4424,7 +4390,7 @@ export class MemoriaView extends ItemView {
           refreshTimer = null;
         }
       });
-      void semantic.sync(this.store.getAll()).catch((err: unknown) => {
+      void semantic.sync(this.store.getAll(), memo.file).catch((err: unknown) => {
         console.error("[Mote] Semantic index sync failed:", err);
       });
     }

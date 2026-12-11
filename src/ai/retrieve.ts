@@ -1,18 +1,27 @@
 import type { Memo } from "../types";
-import { RESERVED_TAGS } from "../types";
-import { stripMemoTags } from "../parser";
 import type { PromptNote } from "./types";
+import { buildLexicalIndex, findRelated, type LexicalIndex } from "./related";
+import {
+  DEFAULT_MAX_CHARS_PER_NOTE,
+  cleanMemoText,
+  memoKey,
+} from "./text";
+
+export { memoKey, cleanMemoText, tokenize, tagsOf, expandedTags } from "./text";
 
 const DEFAULT_MAX_RELATED = 20;
-const DEFAULT_MAX_SCOPE_NOTES = 24;
-const DEFAULT_MAX_CHARS_PER_NOTE = 900;
-const DEFAULT_MAX_TOTAL_CHARS = 20000;
+const DEFAULT_MAX_SCOPE_NOTES = 40;
+const DEFAULT_MAX_SEED_CHARS = 6000;
+const DEFAULT_MAX_TOTAL_CHARS = 80000;
 
 export interface RetrieveOptions {
   maxRelated?: number;
   maxScopeNotes?: number;
   maxCharsPerNote?: number;
   maxTotalChars?: number;
+  index?: LexicalIndex;
+  vectors?: Map<string, Float32Array>;
+  links?: Map<string, Set<string>>;
 }
 
 interface MemoText {
@@ -20,119 +29,8 @@ interface MemoText {
   text: string;
 }
 
-interface ScoredMemo extends MemoText {
-  score: number;
-}
-
-export function memoKey(memo: Memo): string {
-  // 一 memo 一文件：文件路径就是稳定 id。
-  return memo.file;
-}
-
-/** Keep the payload close to what the user wrote: drop images, URLs and tag
- *  suffixes (tags are passed separately), then cap each note. */
-export function cleanMemoText(content: string, maxChars = DEFAULT_MAX_CHARS_PER_NOTE): string {
-  let text = stripMemoTags(content).text;
-  text = text
-    .replace(/!\[\[[^\]\n]+\]\]/g, " ")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    .replace(/https?:\/\/[^\s)>\]]+/g, " ")
-    .replace(/\r\n/g, "\n")
-    .replace(/[ \t]+/g, " ")
-    .replace(/[ \t]*\n[ \t]*/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  if (maxChars > 0 && text.length > maxChars) {
-    text = `${text.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-  }
-  return text;
-}
-
-/** Chinese is tokenized as overlapping bigrams, Latin as words. This is
- *  deliberately dependency-free; IDF below removes the noise from common
- *  bigrams such as 今天/觉得. */
-export function tokenize(text: string): string[] {
-  const normalized = text.toLowerCase();
-  const tokens: string[] = [];
-  const latin = normalized.match(/[a-z0-9][a-z0-9_'-]*/g) ?? [];
-  for (const word of latin) {
-    if (word.length >= 2) tokens.push(word);
-  }
-  const cjkRuns = normalized.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+/g) ?? [];
-  for (const run of cjkRuns) {
-    if (run.length === 1) {
-      tokens.push(run);
-      continue;
-    }
-    for (let i = 0; i < run.length - 1; i++) {
-      tokens.push(run.slice(i, i + 2));
-    }
-  }
-  return tokens;
-}
-
-function buildIdf(tokenSets: Set<string>[]): Map<string, number> {
-  const df = new Map<string, number>();
-  for (const set of tokenSets) {
-    for (const token of set) df.set(token, (df.get(token) ?? 0) + 1);
-  }
-  const total = Math.max(1, tokenSets.length);
-  const idf = new Map<string, number>();
-  for (const [token, count] of df) {
-    idf.set(token, Math.log((total + 1) / (count + 1)) + 1);
-  }
-  return idf;
-}
-
-function weightedJaccard(a: Set<string>, b: Set<string>, idf: Map<string, number>): number {
-  if (a.size === 0 || b.size === 0) return 0;
-  let intersection = 0;
-  let union = 0;
-  for (const token of a) {
-    const weight = idf.get(token) ?? 1;
-    union += weight;
-    if (b.has(token)) intersection += weight;
-  }
-  for (const token of b) {
-    if (!a.has(token)) union += idf.get(token) ?? 1;
-  }
-  return union > 0 ? intersection / union : 0;
-}
-
-export function tagsOf(memo: Memo): string[] {
-  return memo.tags.filter((tag) => !RESERVED_TAGS.has(tag)).map((tag) => tag.toLowerCase());
-}
-
-export function expandedTags(tags: string[]): Set<string> {
-  const result = new Set<string>();
-  for (const tag of tags) {
-    const parts = tag.split("/");
-    for (let i = 1; i <= parts.length; i++) result.add(parts.slice(0, i).join("/"));
-  }
-  return result;
-}
-
-function topLevelTags(tags: string[]): string[] {
-  return tags.map((tag) => tag.split("/")[0]);
-}
-
-function tagJaccard(aTags: string[], bTags: string[]): number {
-  const a = expandedTags(aTags);
-  const b = expandedTags(bTags);
-  if (a.size === 0 || b.size === 0) return 0;
-  let intersection = 0;
-  for (const tag of a) if (b.has(tag)) intersection++;
-  return intersection / (a.size + b.size - intersection);
-}
-
 function sortChronological(a: MemoText, b: MemoText): number {
   const delta = a.memo.datetime.getTime() - b.memo.datetime.getTime();
-  return delta !== 0 ? delta : memoKey(a.memo).localeCompare(memoKey(b.memo));
-}
-
-function sortScoreDesc(a: ScoredMemo, b: ScoredMemo): number {
-  if (b.score !== a.score) return b.score - a.score;
-  const delta = b.memo.datetime.getTime() - a.memo.datetime.getTime();
   return delta !== 0 ? delta : memoKey(a.memo).localeCompare(memoKey(b.memo));
 }
 
@@ -153,38 +51,9 @@ function assemble(
   return notes;
 }
 
-function pickDiverse(scored: ScoredMemo[], limit: number): ScoredMemo[] {
-  const selected: ScoredMemo[] = [];
-  const selectedKeys = new Set<string>();
-  const dates = new Set<string>();
-  const tagCounts = new Map<string, number>();
-  const maxTagShare = Math.max(2, Math.floor(limit * 0.5));
-
-  const add = (item: ScoredMemo, enforce: boolean): void => {
-    if (selected.length >= limit || selectedKeys.has(memoKey(item.memo))) return;
-    if (enforce) {
-      if (dates.has(item.memo.date)) return;
-      for (const tag of topLevelTags(tagsOf(item.memo))) {
-        if ((tagCounts.get(tag) ?? 0) >= maxTagShare) return;
-      }
-    }
-    selected.push(item);
-    selectedKeys.add(memoKey(item.memo));
-    dates.add(item.memo.date);
-    for (const tag of topLevelTags(tagsOf(item.memo))) {
-      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
-    }
-  };
-
-  for (const item of scored) add(item, true);
-  for (const item of scored) add(item, false);
-  return selected;
-}
-
 /**
- * Single-memo insight: use the memo as the query, retrieve related notes across
- * the whole history, then let the model trace patterns. No embedding index in
- * v1; tags + IDF-weighted bigram overlap are enough for short memos.
+ * Single-memo insight: delegate to the unified retrieval engine (`findRelated`)
+ * in `insight` mode, then assemble chronological context around the focus note.
  */
 export function selectRelatedNotes(
   seed: Memo,
@@ -193,38 +62,36 @@ export function selectRelatedNotes(
 ): PromptNote[] {
   const maxRelated = options.maxRelated ?? DEFAULT_MAX_RELATED;
   const maxCharsPerNote = options.maxCharsPerNote ?? DEFAULT_MAX_CHARS_PER_NOTE;
+  const maxSeedChars =
+    options.maxCharsPerNote !== undefined
+      ? maxCharsPerNote
+      : Math.max(maxCharsPerNote, DEFAULT_MAX_SEED_CHARS);
   const maxTotalChars = options.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS;
-  const seedText = cleanMemoText(seed.content, maxCharsPerNote);
+  const seedText = cleanMemoText(seed.content, maxSeedChars);
   if (!seedText) return [];
 
-  const seedKey = memoKey(seed);
-  const records: MemoText[] = [];
-  for (const memo of allMemos) {
-    if (memoKey(memo) === seedKey) continue;
-    const text = cleanMemoText(memo.content, maxCharsPerNote);
-    if (text) records.push({ memo, text });
-  }
-  if (records.length === 0) {
+  if (maxRelated <= 0) {
     return assemble([{ memo: seed, text: seedText }], 1, maxTotalChars);
   }
 
-  const seedTokens = new Set(tokenize(seedText));
-  const recordTokens = records.map((record) => new Set(tokenize(record.text)));
-  const idf = buildIdf([seedTokens, ...recordTokens]);
-  const seedTags = tagsOf(seed);
-
-  const scored: ScoredMemo[] = records.map((record, index) => {
-    const tagScore = tagJaccard(seedTags, tagsOf(record.memo));
-    const textScore = weightedJaccard(seedTokens, recordTokens[index], idf);
-    const starredBonus = record.memo.isStarred ? 0.05 : 0;
-    return { ...record, score: tagScore * 0.55 + textScore * 0.4 + starredBonus };
+  const index = options.index ?? buildLexicalIndex(allMemos);
+  const relatedItems = findRelated(seed, index, {
+    mode: "insight",
+    limit: maxRelated,
+    vectors: options.vectors,
+    links: options.links,
   });
-  scored.sort(sortScoreDesc);
-
-  const related = pickDiverse(scored.filter((item) => item.score > 0), maxRelated)
-    .sort(sortChronological);
+  const relatedRecords: MemoText[] = [];
+  for (const item of relatedItems) {
+    const text = cleanMemoText(item.memo.content, maxCharsPerNote);
+    if (text) relatedRecords.push({ memo: item.memo, text });
+  }
+  if (relatedRecords.length === 0) {
+    return assemble([{ memo: seed, text: seedText }], 1, maxTotalChars);
+  }
+  relatedRecords.sort(sortChronological);
   return assemble(
-    [{ memo: seed, text: seedText }, ...related],
+    [{ memo: seed, text: seedText }, ...relatedRecords],
     maxRelated + 1,
     maxTotalChars
   );

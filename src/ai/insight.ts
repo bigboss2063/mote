@@ -4,7 +4,7 @@ import { buildInsightMessages } from "./prompt";
 import { validateCitations } from "./citations";
 import { InsightError } from "./errors";
 import { attachNoteReferences, type ReferenceLookup } from "./references";
-import { selectRelatedNotes, selectScopeNotes } from "./retrieve";
+import { selectRelatedNotes, selectScopeNotes, type RetrieveOptions } from "./retrieve";
 import type {
   InsightPlan,
   InsightResult,
@@ -20,12 +20,13 @@ export interface InsightInput {
   perspective: PerspectiveId;
   scopeDescription: string;
   locale: Locale;
+  retrieval?: RetrieveOptions;
 }
 
 export function buildInsightPlan(input: InsightInput): InsightPlan {
   const notes = input.seed
-    ? selectRelatedNotes(input.seed, input.allMemos)
-    : selectScopeNotes(input.scopeMemos);
+    ? selectRelatedNotes(input.seed, input.allMemos, input.retrieval)
+    : selectScopeNotes(input.scopeMemos, input.retrieval);
   if (notes.length === 0) throw new InsightError("empty_scope");
 
   const focusNoteId = input.seed ? 1 : null;

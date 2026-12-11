@@ -8,14 +8,22 @@ import { obsidianStub } from "./obsidian-stub.mjs";
 const btoa = (binary) => Buffer.from(binary, "binary").toString("base64");
 const atob = (text) => Buffer.from(text, "base64").toString("binary");
 
-async function load(entry) {
+async function load(entry, obsidianOverrides = {}) {
   const bundle = await build({
     entryPoints: [entry], bundle: true, write: false,
     platform: "node", format: "cjs", external: ["obsidian"],
   });
   const module = {exports: {}};
   vm.runInNewContext(bundle.outputFiles[0].text, {
-    module, exports: module.exports, require: () => obsidianStub(), btoa, atob, console,
+    module,
+    exports: module.exports,
+    require: () => obsidianStub(obsidianOverrides),
+    btoa,
+    atob,
+    console,
+    setTimeout,
+    clearTimeout,
+    window: {setTimeout, clearTimeout},
   });
   return module.exports;
 }
@@ -162,4 +170,178 @@ test("cosine is 1 for identical vectors and 0 for orthogonal ones", () => {
   assert.equal(embedding.cosine(Float32Array.from([1, 2]), Float32Array.from([1, 2])), 1);
   assert.equal(embedding.cosine(Float32Array.from([1, 0]), Float32Array.from([0, 1])), 0);
   assert.equal(embedding.cosine(Float32Array.from([1, 0]), Float32Array.from([1, 0, 0])), 0);
+});
+
+test("broad catch-all tags are filtered in insight mode while specific tags still surface", () => {
+  const seed = memo("Mote/seed.md", "完全无关主题甲", {tags: ["随想", "专项/深思"]});
+  const broadMatch = memo("Mote/broad.md", "今天吃什么水果", {tags: ["随想"]});
+  const specificMatch = memo("Mote/specific.md", "关于架构边界的记录", {tags: ["专项/深思"]});
+  const filler = Array.from({length: 18}, (_, i) =>
+    memo(`Mote/fill-${i}.md`, `日常流水账记录第 ${i} 篇`, {tags: i < 5 ? ["随想"] : ["生活"]})
+  );
+  const index = related.buildLexicalIndex([seed, broadMatch, specificMatch, ...filler]);
+
+  const insightItems = related.findRelated(seed, index, {mode: "insight"});
+  assert.equal(insightItems.some((item) => item.memo.file === broadMatch.file), false);
+  assert.equal(insightItems[0].memo.file, specificMatch.file);
+
+  // When a broad-tagged note also shares real lexical content, the broad tag still helps score it.
+  const broadWithLexical = memo("Mote/broad-lex.md", "主题甲 的进一步推演与落地实践", {tags: ["随想"]});
+  const index2 = related.buildLexicalIndex([seed, broadMatch, broadWithLexical, ...filler]);
+  const insightItems2 = related.findRelated(seed, index2, {mode: "insight"});
+  assert.equal(insightItems2.some((item) => item.memo.file === broadWithLexical.file), true);
+  assert.equal(insightItems2.some((item) => item.memo.file === broadMatch.file), false);
+});
+
+test("stopword and single-bigram noise is blocked in insight mode while rare terms pass", () => {
+  const filler = Array.from({length: 18}, (_, i) =>
+    memo(`Mote/noise-${i}.md`, `其实我觉得一个普通的问题就是这样 ${i}`)
+  );
+  const seed = memo("Mote/seed.md", "其实我觉得一个关于布朗运动的问题");
+  const stopwordOnly = memo("Mote/stopword.md", "我觉得一个完全不相干的下午茶");
+  const rareTermMatch = memo("Mote/rare.md", "重读布朗运动的统计解释");
+  const index = related.buildLexicalIndex([seed, stopwordOnly, rareTermMatch, ...filler]);
+
+  const items = related.findRelated(seed, index, {mode: "insight"});
+  assert.equal(items.some((item) => item.memo.file === stopwordOnly.file), false);
+  assert.equal(items[0].memo.file, rareTermMatch.file);
+});
+
+test("adaptive cosine threshold suppresses high-baseline noise while keeping 0.35 floor", () => {
+  const seed = memo("Mote/seed.md", "种子甲");
+  const noiseNotes = Array.from({length: 22}, (_, i) =>
+    memo(`Mote/n-${i}.md`, `不相关记录 ${i}`)
+  );
+  const trueHit = memo("Mote/hit.md", "语义核心共鸣");
+  const index = related.buildLexicalIndex([seed, trueHit, ...noiseNotes]);
+
+  // High-baseline embedding space: background vectors cluster around ~0.50-0.55 cosine with seed.
+  // With unit vector [1, 0], [c, sqrt(1-c^2)] gives exact cosine c.
+  const vecForCos = (c) => Float32Array.from([c, Math.sqrt(Math.max(0, 1 - c * c))]);
+  const highBaselineVectors = new Map([
+    [seed.file, Float32Array.from([1, 0])],
+    [trueHit.file, vecForCos(0.82)],
+    ...noiseNotes.map((n, i) => [n.file, vecForCos(0.49 + (i % 6) * 0.01)]),
+  ]);
+  const highItems = related.findRelated(seed, index, {
+    mode: "insight",
+    vectors: highBaselineVectors,
+  });
+  assert.deepEqual([...highItems.map((item) => item.memo.file)], [trueHit.file]);
+  assert.equal(highItems[0].reasons.semantic, true);
+
+  // Normal distribution with low background (~0.10): 0.35 floor still applies.
+  const lowHit = memo("Mote/low-hit.md", "刚好过线记录");
+  const indexLow = related.buildLexicalIndex([seed, lowHit, ...noiseNotes]);
+  const normalVectors = new Map([
+    [seed.file, Float32Array.from([1, 0])],
+    [lowHit.file, vecForCos(0.42)],
+    ...noiseNotes.map((n, i) => [n.file, vecForCos(0.05 + (i % 5) * 0.02)]),
+  ]);
+  const normalItems = related.findRelated(seed, indexLow, {
+    mode: "insight",
+    vectors: normalVectors,
+  });
+  assert.deepEqual([...normalItems.map((item) => item.memo.file)], [lowHit.file]);
+});
+
+test("links rank both ahead of single links and bypass diversity caps in pass 1", () => {
+  const seed = memo("Mote/seed.md", "核心思考", {date: "2026-11-06"});
+  const mutual = memo("Mote/mutual.md", "内容甲", {date: "2026-11-01", tags: ["工作"]});
+  const out1 = memo("Mote/out1.md", "内容乙", {date: "2026-11-01", tags: ["工作"]});
+  const in1 = memo("Mote/in1.md", "内容丙", {date: "2026-11-01", tags: ["工作"]});
+  const unlinked = memo("Mote/unlinked.md", "内容丁", {date: "2026-11-02", tags: ["工作"]});
+  const index = related.buildLexicalIndex([seed, mutual, out1, in1, unlinked]);
+  const links = new Map([
+    [seed.file, new Set([mutual.file, out1.file])],
+    [mutual.file, new Set([seed.file])],
+    [in1.file, new Set([seed.file])],
+  ]);
+
+  const items = related.findRelated(seed, index, {
+    mode: "insight",
+    limit: 3,
+    maxPerDate: 1,
+    maxPerTopTag: 1,
+    links,
+  });
+  assert.equal(items.length, 3);
+  assert.equal(items[0].memo.file, mutual.file);
+  assert.equal(items[0].reasons.link, "both");
+  assert.ok(items.every((item) => item.reasons.link !== null));
+});
+
+test("wikilink normalization drops Mote timestamp noise while keeping note titles and aliases", () => {
+  const seed = memo(
+    "Mote/2026/2026-04-25 12.43.md",
+    "延伸自 [[Mote/2026/2026-04-24 09.10]]，也涉及 [[认知偏差#确认偏误]] 和 [[Books/思考快与慢|系统一]]"
+  );
+  const dateOnlyNoise = memo(
+    "Mote/2026/2026-04-26 10.00.md",
+    "昨天看了 [[Mote/2026/2026-04-24 09.10]] 这条旧记录"
+  );
+  const conceptMatch = memo(
+    "Mote/2026/2026-04-27 10.00.md",
+    "今天又重新梳理了一次认知偏差和系统一的直觉判断"
+  );
+  const index = related.buildLexicalIndex([seed, dateOnlyNoise, conceptMatch]);
+  const items = related.findRelated(seed, index, {mode: "card"});
+  assert.equal(items[0].memo.file, conceptMatch.file);
+  assert.equal(items.some((item) => item.memo.file === dateOnlyNoise.file), false);
+});
+
+test("SemanticIndex.syncForSeed prioritizes seed into Batch 1 and respects budgetMs", async () => {
+  const requestedBatches = [];
+  let releaseSlowBatch;
+  let slowMode = false;
+
+  const mockedEmbedding = await load("src/ai/embedding.ts", {
+    requestUrl: async (req) => {
+      const body = JSON.parse(req.body);
+      requestedBatches.push(body.input);
+      if (slowMode) {
+        await new Promise((resolve) => {
+          releaseSlowBatch = resolve;
+        });
+      }
+      return {
+        status: 200,
+        text: JSON.stringify({
+          data: body.input.map((_, index) => ({index, embedding: [1, index]})),
+        }),
+      };
+    },
+  });
+
+  const memos = Array.from({length: 26}, (_, i) =>
+    memo(`Mote/m-${i}.md`, `第 ${i} 条笔记内容`)
+  );
+  const seed = memos[25];
+
+  const idx = new mockedEmbedding.SemanticIndex({
+    config: () => ({baseUrl: "https://api.example.com/v1", apiKey: "sk", model: "text-embedding-3-small"}),
+    load: async () => null,
+    save: async () => {},
+  });
+
+  // First batch size is 24, yet seed at index 25 must be placed at Batch 1 index 0.
+  await idx.syncForSeed(seed, memos, 2000);
+  assert.equal(requestedBatches.length, 2);
+  assert.equal(requestedBatches[0][0], "第 25 条笔记内容");
+  assert.ok(idx.vectors()?.has(seed.file));
+
+  // Slow embedding endpoint: syncForSeed must return within budgetMs without throwing.
+  slowMode = true;
+  const freshSeed = memo("Mote/fresh.md", "全新未向量化笔记");
+  const idxSlow = new mockedEmbedding.SemanticIndex({
+    config: () => ({baseUrl: "https://api.example.com/v1", apiKey: "sk", model: "text-embedding-3-small"}),
+    load: async () => null,
+    save: async () => {},
+  });
+  const started = Date.now();
+  await idxSlow.syncForSeed(freshSeed, [freshSeed], 30);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 500);
+  releaseSlowBatch?.();
+  await new Promise((resolve) => setTimeout(resolve, 10));
 });

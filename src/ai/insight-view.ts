@@ -21,7 +21,9 @@ import {
   extractInsightTitle,
   finalizeInsight,
   withNoteReferences,
+  type InsightInput,
 } from "./insight";
+import type { RelatedService } from "./related-service";
 import type { ReferenceLookup } from "./references";
 import { requestChatCompletionRich } from "./client";
 import { InsightError } from "./errors";
@@ -330,7 +332,8 @@ export class InsightView extends ItemView {
   constructor(
     leaf: WorkspaceLeaf,
     private store: MemoStore,
-    private settings: MemoriaSettings
+    private settings: MemoriaSettings,
+    private related?: RelatedService
   ) {
     super(leaf);
   }
@@ -1262,7 +1265,11 @@ export class InsightView extends ItemView {
 
     let plan: InsightPlan;
     try {
-      const input = {
+      if (this.seed && this.related) {
+        await this.related.prepareForInsight(this.seed);
+        if (seq !== this.requestSeq) return;
+      }
+      const input: InsightInput = {
         seed: this.seed,
         scopeMemos: this.scopeMemos,
         allMemos: this.store.getAll(),
@@ -1272,11 +1279,19 @@ export class InsightView extends ItemView {
           : describeScopeFilter(this.scopeFilter),
         locale: getCurrentLocale(),
       };
+      if (this.seed && this.related) {
+        input.retrieval = {
+          index: this.related.getLexicalIndex(),
+          vectors: this.related.getSemanticIndex().vectors(),
+          links: this.related.getLinks(),
+        };
+      }
       plan = await withNoteReferences(
         buildInsightPlan(input),
         input,
         vaultReferenceLookup(this.app)
       );
+      if (seq !== this.requestSeq) return;
     } catch (error) {
       this.generating = false;
       this.generateBtn.disabled = false;

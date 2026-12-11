@@ -5,7 +5,7 @@
 
 import { requestUrl } from "obsidian";
 import type { Memo, MemoriaSettings } from "../types";
-import { cleanMemoText } from "./retrieve";
+import { cleanMemoText } from "./text";
 
 const CACHE_VERSION = 1;
 /** 单次请求的文本条数：太大容易被网关拒绝，太小请求数过多。 */
@@ -210,6 +210,7 @@ export class SemanticIndex {
   private loaded = false;
   private loading: Promise<void> | null = null;
   private syncing = false;
+  private syncPromise: Promise<void> | null = null;
   private progress = { done: 0, total: 0 };
   private error: string | null = null;
   private retryAt = 0;
@@ -284,10 +285,52 @@ export class SemanticIndex {
   }
 
   /** 增量补齐缺失/变更的向量；并发调用只跑一次。 */
-  async sync(memos: Memo[]): Promise<void> {
-    if (this.syncing) return;
+  async sync(memos: Memo[], priorityFile?: string): Promise<void> {
+    if (this.syncPromise) return this.syncPromise;
     const config = this.deps.config();
     if (!config) return;
+    const task = this.runSync(config, memos, priorityFile);
+    this.syncPromise = task;
+    try {
+      await task;
+    } finally {
+      if (this.syncPromise === task) this.syncPromise = null;
+    }
+  }
+
+  /** 为单条洞察预热向量索引（优先补齐种子笔记，超时立即降级放行）。 */
+  async syncForSeed(seed: Memo, memos: Memo[], budgetMs = 4000): Promise<void> {
+    if (!this.deps.config()) return;
+    await this.ensureLoaded();
+    if (Date.now() < this.retryAt) return;
+    const promise =
+      this.syncing && this.syncPromise ? this.syncPromise : this.sync(memos, seed.file);
+    if (budgetMs <= 0) {
+      void promise;
+      return;
+    }
+    if (typeof window === "undefined" || typeof window.setTimeout !== "function") {
+      await promise;
+      return;
+    }
+    let timer: number | undefined;
+    try {
+      await Promise.race([
+        promise,
+        new Promise<void>((resolve) => {
+          timer = window.setTimeout(resolve, budgetMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) window.clearTimeout(timer);
+    }
+  }
+
+  private async runSync(
+    config: EmbeddingConfig,
+    memos: Memo[],
+    priorityFile?: string
+  ): Promise<void> {
     await this.ensureLoaded();
     if (Date.now() < this.retryAt) return;
 
@@ -309,6 +352,13 @@ export class SemanticIndex {
       const existing = this.entries.get(memo.file);
       if (existing && existing.hash === hash) continue;
       missing.push({ file: memo.file, text: text.slice(0, MAX_EMBED_CHARS), hash });
+    }
+    if (priorityFile) {
+      const priorityIndex = missing.findIndex((item) => item.file === priorityFile);
+      if (priorityIndex > 0) {
+        const [priorityItem] = missing.splice(priorityIndex, 1);
+        missing.unshift(priorityItem);
+      }
     }
     if (missing.length === 0) return;
 

@@ -22,6 +22,7 @@ import { MemoriaSettingTab } from "./settings";
 import { StatsView } from "./stats";
 import { YearPanoramaView } from "./year-panorama";
 import { InsightView } from "./ai/insight-view";
+import { RelatedService } from "./ai/related-service";
 import { openInsightPage } from "./ai/insight-open";
 import { DEFAULT_SCOPE_FILTER, describeScopeFilter } from "./ai/scope";
 import { initLocale, t } from "./i18n";
@@ -30,6 +31,7 @@ import { createMainLeaf, openMemoriaView } from "./workspace";
 export default class MemoriaPlugin extends Plugin {
   settings!: MemoriaSettings;
   store!: MemoStore;
+  related!: RelatedService;
   private unloaded = false;
 
   async onload(): Promise<void> {
@@ -40,6 +42,12 @@ export default class MemoriaPlugin extends Plugin {
     initLocale(this.settings.language);
 
     this.store = new MemoStore(this.app, this.settings);
+    this.related = new RelatedService(
+      this.app,
+      this.store,
+      this.settings,
+      () => this.manifest?.dir ?? `${this.app.vault.configDir}/plugins/mote`
+    );
 
     // 注册视图
     this.registerView(
@@ -56,7 +64,8 @@ export default class MemoriaPlugin extends Plugin {
     );
     this.registerView(
       VIEW_TYPE_MEMORIA_INSIGHT,
-      (leaf: WorkspaceLeaf) => new InsightView(leaf, this.store, this.settings)
+      (leaf: WorkspaceLeaf) =>
+        new InsightView(leaf, this.store, this.settings, this.related)
     );
 
     // Ribbon 按钮

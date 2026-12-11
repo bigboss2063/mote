@@ -109,3 +109,39 @@ test("citations are renumbered from one in first-citation order", () => {
   assert.equal(result.sources[1].id, 2);
   assert.match(result.markdown, /先看 \[1\]，再看 \[2\] 和 \[1\]/);
 });
+
+test("buildInsightPlan forwards retrieval links and vectors to unified retrieval", () => {
+  const seed = makeMemo({
+    file: "Mote/2026/2026-11-04 10.00.md",
+    date: "2026-11-04",
+    content: "完全独立的种子文本",
+  });
+  const linked = makeMemo({
+    file: "Mote/2025/2025-02-01 10.00.md",
+    date: "2025-02-01",
+    content: "被双链点名但字面不重合的旧记录",
+  });
+  const semanticNeighbor = makeMemo({
+    file: "Mote/2025/2025-03-01 10.00.md",
+    date: "2025-03-01",
+    content: "字面不同但语义相近的笔记",
+  });
+  const plan = buildInsightPlan({
+    seed,
+    scopeMemos: [seed],
+    allMemos: [seed, linked, semanticNeighbor],
+    perspective: "insight",
+    scopeDescription: "这条笔记",
+    locale: "zh-CN",
+    retrieval: {
+      links: new Map([[seed.file, new Set([linked.file])]]),
+      vectors: new Map([
+        [seed.file, Float32Array.from([1, 0])],
+        [semanticNeighbor.file, Float32Array.from([0.95, 0.31])],
+      ]),
+    },
+  });
+  assert.equal(plan.notes[0].memo, seed);
+  assert.ok(plan.notes.some((note) => note.memo === linked));
+  assert.ok(plan.notes.some((note) => note.memo === semanticNeighbor));
+});

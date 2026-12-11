@@ -19,10 +19,15 @@ export class MemoStore {
   private memos: Memo[] = [];
   private listeners: Array<() => void> = [];
   private loading = false;
+  private version = 0;
   /** 同一文件集中触发多次变更时，合并成最多「正在跑 + 一次待跑」。 */
   private reloadLocks = new Map<string, { running: boolean; pending: boolean }>();
 
   constructor(private app: App, private settings: MemoriaSettings) {}
+
+  getVersion(): number {
+    return this.version;
+  }
 
   /** 订阅数据变更 */
   onChange(cb: () => void): () => void {
@@ -57,6 +62,7 @@ export class MemoStore {
       const result = parsed.filter((memo): memo is Memo => memo !== null);
       this.sortMemos(result);
       this.memos = result;
+      this.version++;
       this.emit();
     } finally {
       this.loading = false;
@@ -84,6 +90,7 @@ export class MemoStore {
         this.memos = this.memos.filter((m) => m.file !== current.path);
         if (fresh) this.memos.push(fresh);
         this.sortMemos(this.memos);
+        this.version++;
         this.emit();
       } while (state.pending);
     } finally {
@@ -95,7 +102,10 @@ export class MemoStore {
   removeFile(path: string): void {
     const before = this.memos.length;
     this.memos = this.memos.filter((m) => m.file !== path);
-    if (this.memos.length !== before) this.emit();
+    if (this.memos.length !== before) {
+      this.version++;
+      this.emit();
+    }
   }
 
   /** 排序：置顶优先 → 时间倒序 → 路径倒序（同一分钟里后加的在前面）。 */

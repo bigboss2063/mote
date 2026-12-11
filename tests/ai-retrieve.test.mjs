@@ -136,3 +136,43 @@ test("small scopes are kept whole and chronological", () => {
   const notes = selectScopeNotes(memos, { maxScopeNotes: 6 });
   assert.deepEqual([...notes.map((note) => note.text)], ["第一条", "第二条", "第三条"]);
 });
+
+test("starred unrelated memos are never forced into selectRelatedNotes", () => {
+  const seed = makeMemo({
+    date: "2026-11-04",
+    content: "研究分布式一致性协议 Raft 的选主逻辑",
+    tags: ["技术"],
+  });
+  const starredNoise = makeMemo({
+    date: "2025-05-01",
+    content: "今天去公园喂鸽子心情很平静 #收藏",
+    tags: ["生活", "收藏"],
+    isStarred: true,
+  });
+  const notes = selectRelatedNotes(seed, [seed, starredNoise]);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].memo, seed);
+});
+
+test("relaxed context budgets keep long focus notes intact and hold >20k chars", () => {
+  const longFocus = "深度架构复盘 ".repeat(350); // ~2450 chars (> 900)
+  const seed = makeMemo({
+    date: "2026-11-04",
+    content: longFocus,
+    tags: ["架构"],
+  });
+  const longRelated = Array.from({ length: 12 }, (_, i) =>
+    makeMemo({
+      date: `2025-${String((i % 12) + 1).padStart(2, "0")}-15`,
+      content: `架构复盘第 ${i} 段：${"系统边界推演".repeat(400)}`, // ~2410 chars each
+      tags: ["架构"],
+    })
+  );
+  const notes = selectRelatedNotes(seed, [seed, ...longRelated]);
+  assert.equal(notes[0].memo, seed);
+  assert.equal(notes[0].text.length, longFocus.trim().length);
+  assert.ok(notes.length > 9);
+  const totalChars = notes.reduce((sum, n) => sum + n.text.length, 0);
+  assert.ok(totalChars > 20000);
+  assert.ok(totalChars <= 80000);
+});
