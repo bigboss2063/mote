@@ -584,14 +584,9 @@ body.is-phone {
   background: var(--memoria-accent-fill);
 }
 .memoria-nav-item.active .memoria-nav-count {
-  background: var(--memoria-chip-bg);
-  color: var(--memoria-chip-text);
-  border: 1px solid var(--memoria-chip-border);
-  padding: 0 6px;
-  border-radius: var(--memoria-radius-xs);
-  line-height: 1.45;
-  font-weight: 700;
-  opacity: 1;
+  color: var(--memoria-accent-on-fill);
+  font-weight: 600;
+  opacity: 0.9;
 }
 .memoria-nav-icon {
   flex-shrink: 0;
@@ -613,9 +608,11 @@ body.is-phone {
   text-overflow: ellipsis;
 }
 .memoria-nav-count {
+  flex-shrink: 0;
   font-size: var(--memoria-font-xs);
-  color: var(--text-muted);
+  color: var(--memoria-text-3);
   font-variant-numeric: tabular-nums;
+  line-height: 1.4;
 }
 .memoria-tag-item .memoria-nav-icon {
   color: var(--text-accent);
@@ -1314,7 +1311,7 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);
   column-gap: 16px;
-  row-gap: 4px;
+  row-gap: 0;
   align-items: start;
   padding: 14px 12px;
   margin: 0;
@@ -1332,7 +1329,7 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
 }
 .memoria-card-time-col {
   grid-column: 1;
-  grid-row: 1;
+  grid-row: 1 / span 2;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1372,7 +1369,7 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
 }
 .memoria-card-foot {
   grid-column: 2;
-  grid-row: 4;
+  grid-row: 5;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1383,20 +1380,97 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
 .memoria-card-foot.is-actions-only {
   display: contents;
 }
-.memoria-root button.memoria-card-backlink {
+
+/* 引用上下文头：首行 `[[父笔记|↗]]` 解析出的那一行摘要，永远现算，不走 mdCache。
+   注意必须同时命中 `button` 元素选择器：Obsidian 的默认 button 样式（灰底、
+   固定 32px 高度、居中文字、box-shadow）会漏到 button.memoria-reply-context 上。 */
+.memoria-root .memoria-reply-context,
+.memoria-root button.memoria-reply-context {
+  -webkit-appearance: none;
+  appearance: none;
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 6px;
+  height: auto;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0 0 6px 0;
+  padding: 1px 6px;
+  border: none;
+  border-left: 2px solid var(--memoria-border-strong);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--memoria-text-3);
+  font-size: var(--memoria-font-xs);
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--memoria-motion),
+    color var(--memoria-motion);
+}
+.memoria-reply-context:hover,
+.memoria-root button.memoria-reply-context:hover {
+  background: transparent;
+  border-left-color: var(--memoria-ink-border);
+  color: var(--memoria-text-1);
+}
+.memoria-reply-context.is-missing {
+  cursor: default;
+  color: var(--memoria-text-3);
+  border-left-color: var(--memoria-border-strong);
+  border-left-style: dashed;
+  background: transparent;
+}
+.memoria-reply-context.is-missing:hover {
+  color: var(--memoria-text-3);
+  border-left-color: var(--memoria-border-strong);
+  background: transparent;
+}
+.memoria-reply-context-icon {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  align-self: center;
+}
+.memoria-reply-context-icon .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+.memoria-reply-context-time {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.memoria-reply-context-excerpt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memoria-root button.memoria-card-connections {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   height: auto;
+  min-height: 0;
   line-height: 1.4;
+  margin-left: auto;
   padding: 2px 6px;
   border: 1px solid transparent;
   border-radius: var(--memoria-radius-xs);
   background: transparent;
   box-shadow: none;
-  color: var(--memoria-accent-text);
-  font-size: 11px;
-  font-weight: 600;
+  color: var(--memoria-text-3);
+  font-size: var(--memoria-font-xs);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition:
@@ -1404,32 +1478,42 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
     border-color var(--memoria-motion),
     color var(--memoria-motion);
 }
-.memoria-card-tags + .memoria-card-backlink {
-  margin-left: auto;
-}
-.memoria-root button.memoria-card-backlink:hover {
+.memoria-root button.memoria-card-connections:hover {
   background: var(--memoria-surface-3);
   border-color: var(--memoria-border-subtle);
   color: var(--memoria-text-1);
 }
-.memoria-root button.memoria-card-backlink.is-expanded {
+.memoria-root button.memoria-card-connections:hover .memoria-card-connections-icon {
+  opacity: 1;
+  color: var(--memoria-accent-text);
+}
+.memoria-root button.memoria-card-connections.is-expanded {
   background: var(--memoria-accent-fill);
   border-color: var(--memoria-ink-border);
   color: var(--memoria-accent-on-fill);
+  font-weight: 600;
 }
-.memoria-card-backlink-icon {
+.memoria-root button.memoria-card-connections.is-expanded .memoria-card-connections-icon {
+  opacity: 1;
+  color: inherit;
+}
+.memoria-card-connections-icon {
   display: inline-flex;
   align-items: center;
+  opacity: 0.78;
+  transition:
+    opacity var(--memoria-motion),
+    color var(--memoria-motion);
 }
-.memoria-card-backlink-icon .svg-icon {
+.memoria-card-connections-icon .svg-icon {
   width: 12px;
   height: 12px;
 }
 
-/* 原地双标签脚标抽屉：被引用（L1 确定引用） | 相关笔记（L2 联想探索） */
+/* 原地双标签脚标抽屉：关联（L1 确定引用） | 发现（L2 联想探索） */
 .memoria-connections-drawer {
   grid-column: 2;
-  grid-row: 6;
+  grid-row: 7;
   min-width: 0;
   margin-top: 10px;
   padding: 8px 12px 10px;
@@ -1589,6 +1673,17 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
   background: var(--memoria-surface-4);
   color: var(--memoria-text-2);
 }
+/* 外部连接的方向胶囊：与 kind 徽标同节奏，但只描边不填色。 */
+.memoria-connections-dir {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid var(--memoria-border-subtle);
+  border-radius: var(--memoria-radius-cell);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--memoria-text-3);
+}
 .memoria-connections-item-title {
   font-size: var(--memoria-font-xs);
   font-weight: 600;
@@ -1649,7 +1744,7 @@ body.is-mobile .memoria-root button.memoria-tool-btn {
 body.is-mobile .memoria-root .memoria-card-foot.is-actions-only {
   display: flex;
 }
-body.is-mobile .memoria-root .memoria-card-tags + .memoria-card-backlink {
+body.is-mobile .memoria-root button.memoria-card-connections {
   margin-left: 0;
 }
 body.is-mobile .memoria-root .memoria-card-actions {
@@ -1698,7 +1793,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   opacity: 1;
   pointer-events: auto;
 }
-.memoria-root button.memoria-icon-btn.memoria-card-related.is-active {
+.memoria-root button.memoria-icon-btn.memoria-card-discover.is-active {
   background: var(--memoria-accent-subtle);
   color: var(--memoria-accent-text);
 }
@@ -1706,7 +1801,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   .memoria-card-foot.is-actions-only {
     display: flex;
   }
-  .memoria-card-tags + .memoria-card-backlink {
+  .memoria-root button.memoria-card-connections {
     margin-left: 0;
   }
   .memoria-card-actions {
@@ -1722,7 +1817,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
 }
 .memoria-card-body {
   grid-column: 2;
-  grid-row: 1;
+  grid-row: 2;
   min-width: 0;
   font-size: var(--memoria-font-body);
   line-height: 1.66;
@@ -1731,7 +1826,8 @@ body.is-mobile .memoria-root button.memoria-connections-close {
 }
 .memoria-card .memoria-img-grid {
   grid-column: 2;
-  grid-row: 2;
+  grid-row: 3;
+  margin-top: 8px;
 }
 .memoria-root .memoria-card-body {
   -webkit-user-select: text;
@@ -2569,19 +2665,24 @@ body.is-mobile .memoria-root button.memoria-connections-close {
     gap: 8px;
     padding-top: 0;
   }
-  .memoria-card-body {
+  .memoria-root .memoria-reply-context,
+  .memoria-root button.memoria-reply-context {
     order: 2;
+    margin-bottom: 0;
+  }
+  .memoria-card-body {
+    order: 3;
   }
   .memoria-card .memoria-img-grid {
-    order: 3;
+    order: 4;
     margin-top: 4px;
   }
   .memoria-card > .memoria-collapse-toggle {
-    order: 4;
+    order: 5;
     align-self: flex-start;
   }
   .memoria-card-foot {
-    order: 5;
+    order: 6;
     width: 100%;
     margin-top: 6px;
   }
@@ -2591,7 +2692,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   .memoria-card-tags {
     justify-content: flex-start;
   }
-  .memoria-card-tags + .memoria-card-backlink {
+  .memoria-root button.memoria-card-connections {
     margin-left: 0;
   }
   .memoria-card-actions {
@@ -2604,8 +2705,13 @@ body.is-mobile .memoria-root button.memoria-connections-close {
     opacity: 1;
     pointer-events: auto;
   }
-  .memoria-connections-drawer {
+  .memoria-inline-followup {
     order: 7;
+    width: 100%;
+    margin-top: 4px;
+  }
+  .memoria-connections-drawer {
+    order: 8;
     width: 100%;
     margin-top: 4px;
   }
@@ -4149,11 +4255,6 @@ body.is-mobile .memoria-root button.memoria-connections-close {
  * v1.1.19 新增样式
  * ================================================================ */
 
-.memoria-card-quote .svg-icon {
-  width: 13px;
-  height: 13px;
-}
-
 /* —— empty 状态跳转按钮（回顾空态）—— */
 .memoria-empty-btn {
   margin-top: 16px;
@@ -4274,7 +4375,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   overflow: hidden;
 }
 .memoria-card-body.is-collapsed {
-  max-height: var(--memoria-collapse-max, 240px);
+  max-height: var(--memoria-collapse-max, 280px);
   overflow: hidden;
   position: relative;
   /* v2.1.3-iter3: 扩展 overflow 的左裁切边界，给 task-list 复选框的负 margin 让出空间
@@ -4323,11 +4424,11 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 56px;
+  height: 44px;
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    var(--memoria-surface-1) 100%
+    var(--memoria-surface-1) 92%
   );
   pointer-events: none;
 }
@@ -4335,7 +4436,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    var(--memoria-surface-2) 100%
+    var(--memoria-surface-2) 92%
   );
 }
 /* 置顶卡片用淡淡的暖黄底色，遮罩也要跟着变 */
@@ -4343,7 +4444,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    var(--memoria-pin-bg) 100%
+    var(--memoria-pin-bg) 92%
   );
 }
 
@@ -4363,7 +4464,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   border: none;
   box-shadow: none;
   border-radius: var(--memoria-radius-xs);
-  color: var(--memoria-accent-text);
+  color: var(--memoria-text-3);
   font-size: var(--memoria-font-xs);
   font-weight: 500;
   line-height: 1.4;
@@ -4407,7 +4508,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
      视觉对齐到卡片右下角，不论有没有图、有没有折叠。 */
 .memoria-card > .memoria-collapse-toggle {
   grid-column: 2;
-  grid-row: 3;
+  grid-row: 4;
   justify-self: start;
   display: inline-flex;
   width: fit-content;
@@ -4769,7 +4870,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
 
 /* 紧凑视图模式：正文高度由共用的 .is-collapsed 状态控制，展开时解除限制。 */
 .memoria-list.is-compact .memoria-card-body.is-collapsed::after {
-  height: 2em;
+  height: 36px;
 }
 .memoria-list.is-compact .memoria-card {
   padding: 10px 12px;
@@ -5458,6 +5559,9 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   .memoria-root button.memoria-submit-btn,
   .memoria-root .memoria-card,
   .memoria-root .memoria-card-actions,
+  .memoria-root button.memoria-card-connections,
+  .memoria-card-connections-icon,
+  .memoria-root button.memoria-daily-review-entry,
   .memoria-root .memoria-tag-pill,
   .memoria-root button.memoria-collapse-toggle,
   .memoria-root.memoria-input-fab-mode .memoria-fab,
@@ -5665,19 +5769,23 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   gap: 8px;
   padding-top: 0;
 }
-.memoria-root.memoria-narrow-panel .memoria-card-body {
+.memoria-root.memoria-narrow-panel .memoria-reply-context {
   order: 2;
+  margin-bottom: 0;
+}
+.memoria-root.memoria-narrow-panel .memoria-card-body {
+  order: 3;
 }
 .memoria-root.memoria-narrow-panel .memoria-card .memoria-img-grid {
-  order: 3;
+  order: 4;
   margin-top: 4px;
 }
 .memoria-root.memoria-narrow-panel .memoria-card > .memoria-collapse-toggle {
-  order: 4;
+  order: 5;
   align-self: flex-start;
 }
 .memoria-root.memoria-narrow-panel .memoria-card-foot {
-  order: 5;
+  order: 6;
   width: 100%;
   margin-top: 6px;
 }
@@ -5687,7 +5795,7 @@ body.is-mobile .memoria-root button.memoria-connections-close {
 .memoria-root.memoria-narrow-panel .memoria-card-tags {
   justify-content: flex-start;
 }
-.memoria-root.memoria-narrow-panel .memoria-card-tags + .memoria-card-backlink {
+.memoria-root.memoria-narrow-panel button.memoria-card-connections {
   margin-left: 0;
 }
 .memoria-root.memoria-narrow-panel .memoria-card-actions {
@@ -5700,8 +5808,13 @@ body.is-mobile .memoria-root button.memoria-connections-close {
   opacity: 1;
   pointer-events: auto;
 }
-.memoria-root.memoria-narrow-panel .memoria-connections-drawer {
+.memoria-root.memoria-narrow-panel .memoria-inline-followup {
   order: 7;
+  width: 100%;
+  margin-top: 4px;
+}
+.memoria-root.memoria-narrow-panel .memoria-connections-drawer {
+  order: 8;
   width: 100%;
   margin-top: 4px;
 }
@@ -7441,7 +7554,7 @@ body.is-mobile .memoria-root.memoria-input-fab-mode.is-fab-expanded .memoria-inp
 /* 原地追记：卡片第 2 列、脚标之下的一条紧凑写作带 */
 .memoria-inline-followup {
   grid-column: 2;
-  grid-row: 5;
+  grid-row: 6;
   min-width: 0;
   margin-top: 10px;
   padding: 8px 10px 10px;
@@ -7451,11 +7564,51 @@ body.is-mobile .memoria-root.memoria-input-fab-mode.is-fab-expanded .memoria-inp
   border-radius: var(--memoria-radius-cell);
 }
 .memoria-inline-followup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 6px;
   font-size: var(--memoria-font-xs);
   font-weight: 600;
   color: var(--memoria-text-3);
   letter-spacing: 0.03em;
+}
+.memoria-root button.memoria-inline-followup-escalate {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: auto;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--memoria-radius-xs);
+  background: transparent;
+  box-shadow: none;
+  color: var(--memoria-text-3);
+  font-size: var(--memoria-font-xs);
+  font-weight: 500;
+  letter-spacing: 0;
+  cursor: pointer;
+  transition:
+    background var(--memoria-motion),
+    border-color var(--memoria-motion),
+    color var(--memoria-motion);
+}
+.memoria-root button.memoria-inline-followup-escalate:hover {
+  background: var(--memoria-surface-4);
+  border-color: var(--memoria-border-subtle);
+  color: var(--memoria-text-1);
+}
+.memoria-inline-followup-escalate-icon {
+  display: inline-flex;
+  align-items: center;
+}
+.memoria-inline-followup-escalate-icon .svg-icon {
+  width: 12px;
+  height: 12px;
 }
 .memoria-inline-followup-input {
   display: block;
@@ -7601,11 +7754,31 @@ body.is-mobile .memoria-root.memoria-input-fab-mode.is-fab-expanded .memoria-inp
   gap: 2px;
   min-width: 0;
 }
+.memoria-thread-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .memoria-thread-time {
   font-size: var(--memoria-font-xs);
   font-weight: 600;
   color: var(--memoria-text-1);
   font-variant-numeric: tabular-nums;
+}
+/* 方向徽标：一枚发丝描边的小胶囊，不抢时间戳的权重。 */
+.memoria-thread-role {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid var(--memoria-border-subtle);
+  border-radius: var(--memoria-radius-cell);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--memoria-text-3);
+}
+.memoria-thread-node.is-current .memoria-thread-role {
+  border-color: transparent;
+  color: var(--memoria-accent-on-fill);
 }
 .memoria-thread-node.is-current .memoria-thread-time {
   color: var(--memoria-accent-on-fill);
@@ -7621,7 +7794,7 @@ body.is-mobile .memoria-root.memoria-input-fab-mode.is-fab-expanded .memoria-inp
   overflow-wrap: anywhere;
 }
 .memoria-thread-node.is-current .memoria-thread-excerpt {
-  color: var(--memoria-accent-on-fill);
+  color: var(--memoria-text-1);
 }
 .memoria-thread-truncated {
   padding: 6px 8px 2px 20px;
@@ -7646,7 +7819,7 @@ body.is-mobile .memoria-root.memoria-input-fab-mode.is-fab-expanded .memoria-inp
   border-radius: var(--memoria-radius-xs);
   background: transparent;
   box-shadow: none;
-  color: var(--memoria-accent-text);
+  color: var(--memoria-text-2);
   font-size: var(--memoria-font-xs);
   font-weight: 600;
   cursor: pointer;
@@ -7717,16 +7890,16 @@ body.is-mobile .memoria-root.memoria-input-fab-mode.is-fab-expanded .memoria-inp
 }
 
 /* 触屏 / 窄栏：追记框回到脚标之后的纵向流，控件补到可点尺寸。
-   纵向顺序固定为 5 脚标 → 6 追记 → 7 关联抽屉。 */
+   纵向顺序固定为 6 脚标 → 7 追记 → 8 关联抽屉。 */
 @media (max-width: 820px) {
   .memoria-inline-followup {
-    order: 6;
+    order: 7;
     width: 100%;
     margin-top: 4px;
   }
 }
 .memoria-root.memoria-narrow-panel .memoria-inline-followup {
-  order: 6;
+  order: 7;
   width: 100%;
   margin-top: 4px;
 }
@@ -7746,13 +7919,31 @@ body.is-mobile .memoria-root button.memoria-inline-followup-submit {
   padding: 0 14px;
 }
 @media (max-width: 680px) {
-  .memoria-inline-followup {
+  .memoria-card-time-col {
+    order: 1;
+  }
+  .memoria-reply-context {
+    order: 2;
+  }
+  .memoria-card-body {
+    order: 3;
+  }
+  .memoria-card .memoria-img-grid {
+    order: 4;
+  }
+  .memoria-card > .memoria-collapse-toggle {
+    order: 5;
+  }
+  .memoria-card-foot {
     order: 6;
+  }
+  .memoria-inline-followup {
+    order: 7;
     width: 100%;
     margin-top: 4px;
   }
   .memoria-connections-drawer {
-    order: 7;
+    order: 8;
   }
   .memoria-inline-followup-input {
     min-height: 56px;
@@ -7762,37 +7953,46 @@ body.is-mobile .memoria-root button.memoria-inline-followup-submit {
 
 /* === Feature: Immersive Daily Review === */
 
-/* 侧栏入口：和 .memoria-nav-item 同一套节奏，剩余张数用金丝雀胶囊。 */
+/* 侧栏入口：对齐 .memoria-nav-item 的图标/文本/右缘数字基准，仅以 5px 圆点标出待回顾提醒。 */
 .memoria-root button.memoria-daily-review-entry {
+  -webkit-appearance: none;
+  appearance: none;
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  margin: 2px 0 4px;
-  padding: 6px 8px;
+  height: auto;
+  margin: 1.5px 0;
+  padding: 6px 10px;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   border-radius: var(--memoria-radius-control);
   box-shadow: none;
-  color: var(--memoria-text-2);
+  color: var(--text-muted);
   font-size: var(--memoria-font-body);
+  font-weight: 400;
   text-align: left;
   cursor: pointer;
   transition: color var(--memoria-motion), background var(--memoria-motion);
 }
 .memoria-root button.memoria-daily-review-entry:hover,
 .memoria-root button.memoria-daily-review-entry:focus-visible {
-  background: var(--memoria-surface-4);
-  color: var(--memoria-text-1);
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 .memoria-daily-review-entry-icon {
-  display: inline-flex;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  display: flex;
   align-items: center;
-  color: var(--memoria-accent-text);
+  justify-content: center;
+  color: inherit;
+  opacity: 0.85;
 }
 .memoria-daily-review-entry-icon .svg-icon {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 .memoria-daily-review-entry-label {
   flex: 1;
@@ -7802,14 +8002,23 @@ body.is-mobile .memoria-root button.memoria-inline-followup-submit {
   white-space: nowrap;
 }
 .memoria-daily-review-entry-count {
-  padding: 0 6px;
-  border: 1px solid var(--memoria-ink-border);
-  border-radius: var(--memoria-radius-pill);
-  background: var(--memoria-accent-fill);
-  color: var(--memoria-accent-on-fill);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--memoria-accent-text);
   font-size: var(--memoria-font-xs);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  line-height: 18px;
+  line-height: 1.4;
+}
+.memoria-daily-review-entry-count::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
 }
 .memoria-daily-review-entry-done {
   display: inline-flex;

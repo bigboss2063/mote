@@ -24,7 +24,7 @@ Embedded inside Obsidian leaves (main tab, split view, narrow side panes, iPad s
 
 ## Capabilities and Constraints
 
-- Preserve pure `.md` one-memo-per-file storage (`<folder>/YYYY/YYYY-MM-DD HH.mm.md`, `_insights/`, `_trash/`).
+- Preserve pure `.md` one-memo-per-file storage (`<folder>/YYYY/YYYY-MM-DD HH.mm.md`, `_insights/`); deletion goes through Obsidian's native trash (`fileManager.trashFile`) rather than a plugin-owned `_trash/` folder, and any legacy `_trash/` files already on disk stay invisible to the plugin.
 - Preserve mobile FAB mode, virtual-keyboard clearance measurement, and narrow-pane drawer layout.
 - Preserve Vim keyboard navigation, `zh-CN` / `en-US` i18n, zero `innerHTML` (`eslint-plugin-obsidianmd`), and all existing unit-test CSS/DOM contracts.
 - Preserve Style Context transparent workspace background compatibility.
