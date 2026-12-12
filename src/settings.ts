@@ -1,12 +1,83 @@
 // ================= 设置页 =================
 
-import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import { App, Notice, PluginSettingTab, Setting, setIcon } from "obsidian";
 import type MemoriaPlugin from "./main";
-import { t } from "./i18n";
+import { cloneDailyReviewConfig, defaultTemplatesForLocale } from "./types";
+import { getCurrentLocale, t } from "./i18n";
 
 export class MemoriaSettingTab extends PluginSettingTab {
+  /** 模板输入的 debounce 落盘定时器。 */
+  private tplSaveTimer: number | null = null;
+
   constructor(app: App, private plugin: MemoriaPlugin) {
     super(app, plugin);
+  }
+
+  private scheduleTemplateSave(): void {
+    if (this.tplSaveTimer !== null) window.clearTimeout(this.tplSaveTimer);
+    this.tplSaveTimer = window.setTimeout(() => {
+      this.tplSaveTimer = null;
+      void this.plugin.saveSettings();
+    }, 300);
+  }
+
+  /** 立刻冲掉挂起的模板保存（失焦 / 删除 / 新增之前都要先落盘）。 */
+  private async flushTemplateSave(): Promise<void> {
+    if (this.tplSaveTimer === null) return;
+    window.clearTimeout(this.tplSaveTimer);
+    this.tplSaveTimer = null;
+    await this.plugin.saveSettings();
+  }
+
+  private confirmTemplateDelete(name: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const backdrop = activeDocument.body.createDiv({
+        cls: "memoria-modal-backdrop",
+      });
+      const box = backdrop.createDiv({ cls: "memoria-modal memoria-confirm" });
+      box.createDiv({
+        cls: "memoria-modal-title",
+        text: t("settings.templates.deleteConfirm", { name }),
+      });
+      const btns = box.createDiv({ cls: "memoria-modal-btns" });
+      const cancel = btns.createEl("button", {
+        text: t("input.cancel"),
+        attr: { type: "button" },
+      });
+      const ok = btns.createEl("button", {
+        text: t("settings.templates.delete"),
+        cls: "mod-warning",
+        attr: { type: "button" },
+      });
+      let settled = false;
+      const close = (result: boolean): void => {
+        if (settled) return;
+        settled = true;
+        activeDocument.removeEventListener("keydown", onKey, true);
+        backdrop.remove();
+        window.setTimeout(() => resolve(result), 0);
+      };
+      const onKey = (e: KeyboardEvent): void => {
+        // 只认 Esc：确认按钮不默认聚焦，回车不能替用户按下"删除"。
+        if (e.key === "Escape") {
+          e.preventDefault();
+          close(false);
+        }
+      };
+      cancel.addEventListener("click", () => close(false));
+      ok.addEventListener("click", () => close(true));
+      activeDocument.addEventListener("keydown", onKey, true);
+      window.setTimeout(() => cancel.focus(), 20);
+    });
+  }
+
+  hide(): void {
+    if (this.tplSaveTimer !== null) {
+      window.clearTimeout(this.tplSaveTimer);
+      this.tplSaveTimer = null;
+      void this.plugin.saveSettings();
+    }
+    super.hide();
   }
 
   display(): void {
@@ -27,7 +98,13 @@ export class MemoriaSettingTab extends PluginSettingTab {
           .setPlaceholder("Mote")
           .setValue(this.plugin.settings.folder)
           .onChange(async (v) => {
-            this.plugin.settings.folder = v.trim() || "Mote";
+            const cleaned = v.trim() || "Mote";
+            // `#` `|` `[` `]` 会把 Obsidian 的 [[双链]] 语法打断，直接拒绝保存。
+            if (/[#|[\]]/.test(cleaned)) {
+              new Notice(t("settings.folder.invalidChars"));
+              return;
+            }
+            this.plugin.settings.folder = cleaned;
             await this.plugin.saveSettings();
             await this.plugin.store.reloadAll();
           })
@@ -54,6 +131,30 @@ export class MemoriaSettingTab extends PluginSettingTab {
           this.plugin.settings.clearAfterSave = v;
           await this.plugin.saveSettings();
         })
+      );
+
+    new Setting(containerEl)
+      .setName(t("settings.writingEcho.name"))
+      .setDesc(t("settings.writingEcho.desc"))
+      .addToggle((tg) =>
+        tg.setValue(this.plugin.settings.enableWritingEcho).onChange(async (v) => {
+          this.plugin.settings.enableWritingEcho = v;
+          await this.plugin.saveSettings();
+          this.plugin.store.notifyChange();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName(t("settings.writingEcho.semantic.name"))
+      .setDesc(t("settings.writingEcho.semantic.desc"))
+      .addToggle((tg) =>
+        tg
+          .setValue(this.plugin.settings.enableWritingEchoSemantic ?? true)
+          .onChange(async (v) => {
+            this.plugin.settings.enableWritingEchoSemantic = v;
+            await this.plugin.saveSettings();
+            this.plugin.store.notifyChange();
+          })
       );
 
     // v1.4.0: 每日目标笔记数
@@ -124,6 +225,131 @@ export class MemoriaSettingTab extends PluginSettingTab {
               });
           })
       );
+
+    new Setting(containerEl)
+      .setName(t("settings.autoFetchTitle.name"))
+      .setDesc(t("settings.autoFetchTitle.desc"))
+      .addToggle((tg) =>
+        tg
+          .setValue(this.plugin.settings.autoFetchUrlTitle ?? true)
+          .onChange(async (v) => {
+            this.plugin.settings.autoFetchUrlTitle = v;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    // 模板管理：竖排卡片，改完 debounce 落盘，和其余设置的行为一致
+    new Setting(containerEl)
+      .setName(t("settings.templates.name"))
+      .setDesc(t("settings.templates.desc"));
+
+    if (!Array.isArray(this.plugin.settings.templates)) {
+      this.plugin.settings.templates = defaultTemplatesForLocale(
+        getCurrentLocale()
+      );
+    }
+    const tplListEl = containerEl.createDiv({ cls: "memoria-tpl-list" });
+    const templates = this.plugin.settings.templates;
+
+    const renderTemplateList = (focusId?: string): void => {
+      tplListEl.empty();
+      for (const tpl of templates) {
+        const card = tplListEl.createDiv({ cls: "memoria-tpl-card" });
+        const head = card.createDiv({ cls: "memoria-tpl-head" });
+        const nameInput = head.createEl("input", {
+          cls: "memoria-tpl-name",
+          attr: {
+            type: "text",
+            placeholder: t("settings.templates.namePlaceholder"),
+            "aria-label": t("settings.templates.namePlaceholder"),
+          },
+        });
+        nameInput.value = tpl.name;
+        const delBtn = head.createEl("button", {
+          cls: "memoria-tpl-del",
+          attr: {
+            type: "button",
+            "aria-label": t("settings.templates.delete"),
+            title: t("settings.templates.delete"),
+          },
+        });
+        setIcon(delBtn, "trash-2");
+        const bodyInput = card.createEl("textarea", {
+          cls: "memoria-tpl-body",
+          attr: {
+            rows: "3",
+            placeholder: t("settings.templates.bodyPlaceholder"),
+            "aria-label": t("settings.templates.bodyPlaceholder"),
+          },
+        });
+        bodyInput.value = tpl.body;
+
+        nameInput.addEventListener("input", () => {
+          tpl.name = nameInput.value;
+          this.scheduleTemplateSave();
+        });
+        nameInput.addEventListener("blur", () => {
+          void this.flushTemplateSave();
+        });
+        bodyInput.addEventListener("input", () => {
+          tpl.body = bodyInput.value;
+          this.scheduleTemplateSave();
+        });
+        bodyInput.addEventListener("blur", () => {
+          void this.flushTemplateSave();
+        });
+
+        // 按 id 找模板（而不是数组下标）：列表重绘后下标会漂移，
+        // 连点两下删除就可能误删隔壁那张。
+        delBtn.addEventListener("click", () => {
+          void (async () => {
+            if (delBtn.disabled) return;
+            delBtn.disabled = true;
+            try {
+              await this.flushTemplateSave();
+              const name = tpl.name || t("settings.templates.item");
+              const ok = await this.confirmTemplateDelete(name);
+              if (!ok) return;
+              const idx = templates.findIndex((x) => x.id === tpl.id);
+              if (idx >= 0) templates.splice(idx, 1);
+              await this.plugin.saveSettings();
+              renderTemplateList();
+            } finally {
+              delBtn.disabled = false;
+            }
+          })().catch((error: unknown) => {
+            console.error("[Mote] Failed to delete template:", error);
+          });
+        });
+
+        if (focusId && tpl.id === focusId) {
+          window.setTimeout(() => {
+            nameInput.focus();
+            nameInput.select();
+          }, 0);
+        }
+      }
+    };
+
+    renderTemplateList();
+
+    new Setting(containerEl).addButton((btn) =>
+      btn
+        .setButtonText(t("settings.templates.add"))
+        .setCta()
+        .onClick(async () => {
+          await this.flushTemplateSave();
+          const created = {
+            id: `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: t("settings.templates.newName"),
+            body: "{{cursor}}",
+          };
+          templates.push(created);
+          await this.plugin.saveSettings();
+          // 只重绘本列表，不整页 display()：避免滚动位置和输入焦点被重置。
+          renderTemplateList(created.id);
+        })
+    );
 
     // ================= 显示 =================
     new Setting(containerEl).setName(t("settings.heading.display")).setHeading();
@@ -240,6 +466,55 @@ export class MemoriaSettingTab extends PluginSettingTab {
           this.plugin.settings.enableVimKeys = v;
           await this.plugin.saveSettings();
         })
+      );
+
+    // 沉浸式每日回顾：入口开关 + 智能挑选 + 忽略名单重置（整组放在一起）
+    const dailyReview = cloneDailyReviewConfig(this.plugin.settings.dailyReview);
+    new Setting(containerEl)
+      .setName(t("settings.dailyReview.name"))
+      .setDesc(t("settings.dailyReview.desc"))
+      .addToggle((tg) =>
+        tg.setValue(dailyReview.enabled).onChange(async (v) => {
+          this.plugin.settings.dailyReview = {
+            ...cloneDailyReviewConfig(this.plugin.settings.dailyReview),
+            enabled: v,
+          };
+          await this.plugin.saveSettings();
+          this.plugin.store.notifyChange();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName(t("settings.smartReview.name"))
+      .setDesc(t("settings.smartReview.desc"))
+      .addToggle((tg) =>
+        tg.setValue(this.plugin.settings.enableSmartReview).onChange(async (v) => {
+          this.plugin.settings.enableSmartReview = v;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    const archivedCount = dailyReview.archivedFiles.length;
+    new Setting(containerEl)
+      .setName(t("settings.dailyReview.archived.name"))
+      .setDesc(t("settings.dailyReview.archived.desc"))
+      .addButton((button) =>
+        button
+          .setButtonText(
+            t("settings.dailyReview.archived.reset", { n: archivedCount })
+          )
+          .setDisabled(archivedCount === 0)
+          .onClick(async () => {
+            // 永远换新数组：data.json 里残留的畸形配置也不会把共享数组就地改坏。
+            this.plugin.settings.dailyReview = {
+              ...cloneDailyReviewConfig(this.plugin.settings.dailyReview),
+              archivedFiles: [],
+            };
+            await this.plugin.saveSettings();
+            this.plugin.store.notifyChange();
+            new Notice(t("settings.dailyReview.archived.done"));
+            this.display();
+          })
       );
 
     // ================= AI 洞察 =================
@@ -399,16 +674,6 @@ export class MemoriaSettingTab extends PluginSettingTab {
             this.plugin.settings.exportTheme = v;
             await this.plugin.saveSettings();
           })
-      );
-
-    new Setting(containerEl)
-      .setName(t("settings.smartReview.name"))
-      .setDesc(t("settings.smartReview.desc"))
-      .addToggle((tg) =>
-        tg.setValue(this.plugin.settings.enableSmartReview).onChange(async (v) => {
-          this.plugin.settings.enableSmartReview = v;
-          await this.plugin.saveSettings();
-        })
       );
 
     // ================= 其他 =================

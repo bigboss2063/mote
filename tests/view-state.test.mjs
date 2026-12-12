@@ -38,7 +38,7 @@ test("menu write failures show a notice without reporting success", async () => 
   view.store = {togglePinned:reject,toggleStarred:reject,deleteMemo:reject};
   view.confirmAsync = async () => true;
   view.showMemoMenu({},{});
-  for (const icon of ["pin","star","trash"]) await callbacks.get(icon)();
+  for (const icon of ["pin","star","trash-2"]) await callbacks.get(icon)();
   assert.equal(notices.length,3);
   assert.equal(errors.length,3);
   assert.ok(notices.every(message=>message.includes("fixture conflict")));

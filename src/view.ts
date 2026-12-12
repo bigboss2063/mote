@@ -12,7 +12,20 @@ import {
   Platform,
   debounce,
 } from "obsidian";
-import { Memo, MemoriaSettings, MemoTarget, RESERVED_TAGS, VIEW_TYPE_MEMORIA, VIEW_TYPE_MEMORIA_STATS, VIEW_TYPE_MEMORIA_YEAR } from "./types";
+import {
+  Memo,
+  MemoriaSettings,
+  MemoTarget,
+  MemoTemplate,
+  SavedFilter,
+  DEFAULT_TEMPLATES,
+  DEFAULT_DAILY_REVIEW,
+  RESERVED_TAGS,
+  cloneDailyReviewConfig,
+  VIEW_TYPE_MEMORIA,
+  VIEW_TYPE_MEMORIA_STATS,
+  VIEW_TYPE_MEMORIA_YEAR,
+} from "./types";
 import { MemoStore } from "./store";
 import { extractTags, stripMemoTags } from "./parser";
 import { createMainLeaf } from "./workspace";
@@ -23,6 +36,11 @@ import { extractImages, renderImageGrid, openLightbox } from "./image-grid";
 import { renderCalendar } from "./calendar";
 import { parseSearchQuery, matchesQuery, SearchQuery, EMPTY_QUERY } from "./search";
 import { pickSmartReview } from "./smart-review";
+import {
+  getRemainingReviewCount,
+  openDailyReviewModal,
+  readDailyDeck,
+} from "./daily-review";
 import { getCurrentLocale, t } from "./i18n";
 import { shouldConvertHtmlToMd, htmlToMarkdown, looksLikeMarkdown } from "./html-to-md";
 import { exportMemos, ExportFormat } from "./export";
@@ -47,6 +65,41 @@ import {
   type BacklinkEntry,
 } from "./backlinks";
 import { bindMobileNavbarClearance, isNarrowPane, NARROW_PANE_WIDTH, visibleViewport } from "./mobile-navbar";
+import { WritingEchoController } from "./writing-echo";
+import {
+  buildThreadChain,
+  closeAllInlineFollowUps,
+  openInlineFollowUp,
+  renderThreadTimeline,
+  type ThreadChain,
+} from "./threads";
+import {
+  closeActiveTemplateMenu,
+  expandTemplate,
+  fetchUrlTitle,
+  formatMarkdownLink,
+  isSingleBareUrl,
+  openTemplateMenu,
+  parseReadingHighlight,
+} from "./capture-enhance";
+import {
+  bulkAddTag,
+  bulkDeleteMemos,
+  mergeSelectedMemos,
+  migrateTagInList,
+  migrateTagInQuery,
+  openBulkAddTagModal,
+  openTagManageModal,
+  openTagRenameModal,
+  removeTagAcrossStore,
+  renameTagAcrossStore,
+  type BatchResult,
+} from "./tag-governance";
+import {
+  countSavedFilter,
+  openSaveFilterModal,
+  SAVED_FILTER_PRESETS,
+} from "./saved-filters";
 
 interface Filter {
   tag: string | null;
@@ -118,6 +171,8 @@ export class MemoriaView extends ItemView {
   private quoteSuggest: QuoteSuggest | null = null;
   private wikiSuggest: WikiSuggest | null = null;
   private fallbackRelated: RelatedService | null = null;
+  /** 写作时的往日回响：停笔后在输入卡片底部浮现强相关的历史笔记 */
+  private writingEcho: WritingEchoController | null = null;
   /** 侧栏顶部视图：热力图 / 月历 / 宠物（v2.1.0 新增 buddy）
    *  v2.0.20: 初始值从 settings.defaultOverviewMode 读（老用户默认 heatmap 不变）
    *  在 constructor 里设置实际初值，这里只给类型 */
@@ -177,6 +232,26 @@ export class MemoriaView extends ItemView {
   private mdCache = new Map<string, DocumentFragment>();
   private static MD_CACHE_MAX = 500;
   private connectionDrawerCleanups = new Map<HTMLElement, () => void>();
+  /** 搜索框右侧的"保存筛选"按钮，只有当前筛选值得保存时才出现。 */
+  private saveFilterBtnEl: HTMLButtonElement | null = null;
+  /** 批量多选模式：勾选框 + 底部操作条。 */
+  private batchMode = false;
+  private selectedFiles = new Set<string>();
+  private batchBarEl: HTMLElement | null = null;
+  /** 批量操作互斥锁：确认弹窗等待期间不允许再发起第二次批量写盘。 */
+  private batchBusy = false;
+  /** 输入框会话号：提交 / 进出编辑 / 关闭视图都会 +1，异步回调据此作废。 */
+  private inputSessionId = 0;
+  /** 输入法组字中：此时不能改写 textarea（会打断候选窗）。 */
+  private inputComposing = false;
+  /** 组字期间排队的"标题回填"，compositionend 时冲掉。 */
+  private pendingUrlTitleUpdate: (() => void) | null = null;
+  /** 原地追记框的草稿（按 memo 文件路径存），列表重绘后据此恢复。 */
+  private followUpDrafts = new Map<string, string>();
+  /** 当前处于展开态的追记框；列表被后台重绘打断后要原样恢复。 */
+  private openFollowUpFiles = new Set<string>();
+  /** 视图关闭时需要一起关掉的弹窗。 */
+  private modalClosers = new Set<() => void>();
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -233,10 +308,10 @@ export class MemoriaView extends ItemView {
       this.contentEl,
       "keydown",
       (evt) => {
+        // 只在主输入框聚焦时拦截。追记框 / 搜索框 / 回顾输入框里的
+        // Ctrl+Enter / Enter 属于它们自己，绝不能被发送快捷键劫持。
         const active = activeDocument.activeElement;
-        const insideView =
-          active instanceof HTMLElement && this.contentEl.contains(active);
-        if (!insideView) return;
+        if (active !== this.inputEl) return;
         // 联想下拉开着时，Enter 是"选候选"，不是发送
         if (
           this.tagSuggest?.isOpen() ||
@@ -267,11 +342,24 @@ export class MemoriaView extends ItemView {
     this.autoResizeInput();
     // v2.0.17: 有草稿的话让输入卡片保持展开态
     this.syncInputCardContentState();
+    if (this.inputEl.value.trim()) this.writingEcho?.schedule();
     this.renderAll();
   }
 
   async onClose(): Promise<void> {
+    this.inputSessionId++;
+    this.inputComposing = false;
+    this.pendingUrlTitleUpdate = null;
     dismissCitationPreview();
+    closeAllInlineFollowUps(this.contentEl);
+    closeActiveTemplateMenu();
+    for (const close of [...this.modalClosers]) {
+      close();
+    }
+    this.modalClosers.clear();
+    this.followUpDrafts.clear();
+    this.openFollowUpFiles.clear();
+    this.contentEl.removeClass("is-batch-mode");
     this.clearConnectionDrawers();
     this.layoutObserver?.disconnect();
     this.layoutObserver = null;
@@ -294,6 +382,10 @@ export class MemoriaView extends ItemView {
     if (this.wikiSuggest) {
       this.wikiSuggest.destroy();
       this.wikiSuggest = null;
+    }
+    if (this.writingEcho) {
+      this.writingEcho.destroy();
+      this.writingEcho = null;
     }
     this.childComponent.unload();
   }
@@ -348,6 +440,20 @@ export class MemoriaView extends ItemView {
       this.renderList();
     }, 180);
     this.searchEl.addEventListener("input", doSearch);
+    // 当前筛选值得保存时才出现的书签按钮（renderList 里同步可见性）
+    this.saveFilterBtnEl = searchWrap.createEl("button", {
+      cls: "memoria-icon-btn memoria-save-filter-btn memoria-hidden",
+      attr: {
+        type: "button",
+        "aria-label": t("filters.save.title"),
+        title: t("filters.save.title"),
+      },
+    });
+    setIcon(this.saveFilterBtnEl, "bookmark-plus");
+    this.saveFilterBtnEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.openSaveFilter(null);
+    });
     // v1.1.19: 删除"刷新"按钮 —— 文件变化监听（vault.on modify/create/delete/rename）
     //   已经会实时更新数据，手动刷新几乎没有实际用途，反而占位。
     //   如果某天真需要，可以走命令面板"Memoria: 刷新"（保留 reloadAll 能力）。
@@ -465,6 +571,18 @@ export class MemoriaView extends ItemView {
           .onClick(() => setDensity("compact"))
       );
       menu.addSeparator();
+      // 菜单项一律不加图标：文字左对齐才整齐，只有密度项用勾选态表示当前值。
+      menu.addItem((item) =>
+        item
+          .setTitle(t("batch.enter"))
+          .onClick(() => this.enterBatchMode())
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle(t("tags.manage.open"))
+          .onClick(() => this.openTagManage())
+      );
+      menu.addSeparator();
       menu.addItem((item) =>
         item
           .setTitle(t("card.exportMd"))
@@ -504,7 +622,8 @@ export class MemoriaView extends ItemView {
     this.registerDomEvent(this.contentEl, "keydown", (event) => {
       if (event.key === "Escape" && this.contentEl.hasClass("memoria-sidebar-open")) {
         event.preventDefault();
-        event.stopPropagation();
+        // 抽屉已经吃掉这个 Esc：同一个事件不能再冒去退出批量模式。
+        event.stopImmediatePropagation();
         this.toggleSidebar(false);
         this.sidebarToggleEl?.focus();
       }
@@ -528,6 +647,17 @@ export class MemoriaView extends ItemView {
           this.appendMoreMemos(visible, prevLimit, this.pageLimit);
         }
       }
+    });
+
+    // 批量操作条：挂在列表之后，天然贴在主栏底部。
+    this.batchBarEl = main.createDiv({
+      cls: "memoria-batch-bar memoria-hidden",
+    });
+    this.registerDomEvent(this.contentEl, "keydown", (event) => {
+      if (event.key !== "Escape" || !this.batchMode) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.exitBatchMode();
     });
 
     // v2.0.0: Vim 快捷键（settings.enableVimKeys 开关）
@@ -699,6 +829,18 @@ export class MemoriaView extends ItemView {
     this.inputEl.addEventListener("blur", () => {
       inputCard.removeClass("is-focused");
     });
+    // 输入法组字期间不能改写 textarea（会打断候选窗），期间排队的标题回填
+    // 留到 compositionend 再执行。
+    this.inputEl.addEventListener("compositionstart", () => {
+      this.inputComposing = true;
+    });
+    this.inputEl.addEventListener("compositionend", () => {
+      this.inputComposing = false;
+      const pending = this.pendingUrlTitleUpdate;
+      if (!pending) return;
+      this.pendingUrlTitleUpdate = null;
+      pending();
+    });
     // 标签联想
     this.tagSuggest = new TagSuggest(this.app, this.inputEl);
     // 引用联想：打 @ 或点工具栏"引用"按钮，搜 memo / 洞察后插入紧凑双链
@@ -730,6 +872,8 @@ export class MemoriaView extends ItemView {
 
       if (e.key === "Escape" && this.editingMemo) {
         e.preventDefault();
+        // 退出编辑已经吃掉这个 Esc，别再冒到 contentEl 去关侧栏 / 退出批量。
+        e.stopPropagation();
         this.exitEditMode();
       } else if (e.key === "Tab") {
         // v1.1.9: 列表行的 Tab / Shift+Tab 缩进（只在列表行触发，避免影响普通输入）
@@ -754,6 +898,7 @@ export class MemoriaView extends ItemView {
       if (!this.editingMemo) this.saveDraft(this.inputEl.value);
       this.autoResizeInput();
       this.syncInputCardContentState();
+      this.writingEcho?.schedule();
       // 手机编辑态文本在卡片内部滚动，不把整页滚走。
     });
     // 常驻模式的 textarea 有 max-height，手机编辑态则占满主栏剩余高度，
@@ -772,23 +917,54 @@ export class MemoriaView extends ItemView {
           return;
         }
       }
-      // v2.0.0: 2) 如果剪贴板同时有 HTML + plain text，且 HTML 不是简单 plain text 裹一层
-      //   → 把 HTML 转成 Markdown 插入，保留加粗/斜体/链接/列表结构
-      //   判断依据：HTML 里含有 <a> / <strong> / <em> / <ul> / <ol> / <h1-6> 等有语义的标签
+      // 智能粘贴的判定顺序：裸链接 → 读书划线 → 已是 markdown（走原生）→ 富文本转 md。
+      const htmlData = e.clipboardData?.getData("text/html");
+      const plainData = e.clipboardData?.getData("text/plain") ?? "";
+      // 单个裸链接 → 先原样粘上，标题异步抓回来再换成 [title](url)。
+      // 必须在"看起来像 markdown"之前判定：裸链接本身就是合法的 markdown 文本，
+      // 走默认粘贴就永远拿不到标题了。
+      if (this.settings.autoFetchUrlTitle ?? true) {
+        const bareUrl = isSingleBareUrl(plainData);
+        if (bareUrl) {
+          e.preventDefault();
+          const insertedAt = this.inputEl.selectionStart ?? this.inputEl.value.length;
+          const meta = {
+            sessionId: this.inputSessionId,
+            editingFile: this.editingMemo?.file,
+            insertedAt,
+          };
+          this.replaceSelection(bareUrl);
+          void fetchUrlTitle(bareUrl)
+            .then((title) => {
+              this.applyFetchedUrlTitle(bareUrl, title, meta);
+            })
+            .catch((err: unknown) => {
+              console.error("[Mote] Failed to fetch URL title:", err);
+            });
+          return;
+        }
+      }
+      // 读书划线（微信读书 / Kindle）→ 标准引用块 + #阅读/书名
+      const highlight = parseReadingHighlight(plainData);
+      if (highlight) {
+        e.preventDefault();
+        this.replaceSelection(highlight);
+        new Notice(t("capture.highlightFormatted"));
+        return;
+      }
       // v2.1.2: 前置检测 —— 如果 plain text 已经是 markdown 语法（含 [[]]、#标签、```代码块
       //   等），信任它、走默认粘贴路径。解决从 Obsidian 主编辑器复制 [[笔记]] 或 #标签
       //   时，HTML 版本被渲染成 <a class="internal-link"> 导致双链被转成 [text](url) 的 bug。
-      const htmlData = e.clipboardData?.getData("text/html");
-      const plainData = e.clipboardData?.getData("text/plain") ?? "";
       if (looksLikeMarkdown(plainData)) {
         // 走默认浏览器粘贴（plainData 已经是正确的 markdown）
         return;
       }
+      // v2.0.0: 如果剪贴板同时有 HTML + plain text，且 HTML 不是简单 plain text 裹一层
+      //   → 把 HTML 转成 Markdown 插入，保留加粗/斜体/链接/列表结构
       if (htmlData && shouldConvertHtmlToMd(htmlData)) {
         e.preventDefault();
         const md = htmlToMarkdown(htmlData) || plainData;
-        this.insertAtCursor(md);
-        this.autoResizeInput();
+        this.replaceSelection(md);
       }
       // 否则走默认（浏览器自己处理纯文本粘贴）
       })().catch((err) => {
@@ -819,6 +995,22 @@ export class MemoriaView extends ItemView {
     });
 
     const inputToolbar = inputCard.createDiv({ cls: "memoria-input-toolbar" });
+    this.writingEcho = new WritingEchoController(inputCard, this.inputEl, {
+      isEnabled: () => this.settings.enableWritingEcho ?? true,
+      getEditingFile: () => this.editingMemo?.file,
+      getLexicalIndex: () => this.getRelatedService().getLexicalIndex(),
+      getVectors: () => this.getRelatedService().getSemanticIndex().vectors(),
+      onReveal: (file) => this.revealMemo({ file }),
+      onQuote: (memo) => this.insertEchoQuote(memo),
+      isSemanticEnabled: () =>
+        (this.settings.enableWritingEcho ?? true) &&
+        (this.settings.enableWritingEchoSemantic ?? true),
+      ensureSemanticLoaded: () =>
+        this.getRelatedService().ensureSemanticLoaded(),
+      embedDraft: (text) => this.getRelatedService().embedDraft(text),
+      resolveDraftLinks: (draftText, draftFile, excludeFile) =>
+        this.getRelatedService().resolveDraftLinks(draftText, draftFile, excludeFile),
+    });
     const toolLeft = inputToolbar.createDiv({ cls: "memoria-input-tools" });
 
     const addTagBtn = toolLeft.createEl("button", {
@@ -880,6 +1072,22 @@ export class MemoriaView extends ItemView {
       this.showTablePicker(addTableBtn);
     });
 
+    const templateBtn = toolLeft.createEl("button", {
+      cls: "memoria-tool-btn",
+      attr: { "aria-label": t("toolbar.insertTemplate") },
+    });
+    setIcon(templateBtn, "layout-template");
+    // 不抢 textarea 焦点，浮层里的键盘导航才有意义
+    templateBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    templateBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openTemplateMenu(
+        templateBtn,
+        this.settings.templates ?? DEFAULT_TEMPLATES,
+        (tpl) => this.insertTemplate(tpl)
+      );
+    });
+
     // v1.2.1: 去掉 "Ctrl+Enter · 拖拽/粘贴图片" 提示，让输入区更清爽
 
     const submitWrap = inputToolbar.createDiv({ cls: "memoria-submit-wrap" });
@@ -938,6 +1146,113 @@ export class MemoriaView extends ItemView {
     if (!this.editingMemo) this.saveDraft(el.value);
     // v2.0.17: 同步输入卡片展开/收起态
     this.syncInputCardContentState();
+  }
+
+  /** 插入模板：占位符展开成纯 Markdown，光标落在 `{{cursor}}` 原来的位置。 */
+  private insertTemplate(tpl: MemoTemplate): void {
+    const el = this.inputEl;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    const { text, cursorOffset } = expandTemplate(
+      tpl.body,
+      new Date(),
+      getCurrentLocale()
+    );
+    replaceTextareaRange(el, start, end, text);
+    const pos = start + cursorOffset;
+    el.focus();
+    el.setSelectionRange(pos, pos);
+    this.autoResizeInput();
+    if (!this.editingMemo) this.saveDraft(el.value);
+    this.syncInputCardContentState();
+    this.writingEcho?.schedule();
+  }
+
+  /** 用选中的文本替换当前选区（粘贴 / 智能粘贴用）。
+   *  与 insertAtCursor 的区别：这里是真的"替换"，选中的旧文本不会保留下来。 */
+  private replaceSelection(text: string): void {
+    const el = this.inputEl;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    replaceTextareaRange(el, start, end, text);
+    el.focus();
+    this.autoResizeInput();
+    if (!this.editingMemo) this.saveDraft(el.value);
+    this.syncInputCardContentState();
+  }
+
+  /** 在 value 里找"裸"的 url：前后都必须是行首/行尾或空白，
+   *  这样 `https://a.com` 永远不会截断 `https://a.com/x`，
+   *  也不会动 `<https://a.com>` / `[x](https://a.com)` 里的链接。
+   *  多个合法命中时取离 insertedAt 最近的那个。 */
+  private findBareUrlIndex(value: string, url: string, near: number): number {
+    let best = -1;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    let index = value.indexOf(url);
+    while (index >= 0) {
+      const afterIndex = index + url.length;
+      const beforeOk =
+        index === 0 || /\s/.test(value.charAt(index - 1));
+      const afterOk =
+        afterIndex >= value.length || /\s/.test(value.charAt(afterIndex));
+      if (beforeOk && afterOk) {
+        const distance = Math.abs(index - near);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = index;
+        }
+      }
+      index = value.indexOf(url, index + 1);
+    }
+    return best;
+  }
+
+  /** 把还没被 Markdown 包住的裸链接换成 `[title](url)`。
+   *  meta 记录粘贴那一刻的会话 / 编辑对象 / 插入位置：异步回来时只要其中任何一项
+   *  变了（用户已经发送、切换了编辑对象或关掉了视图）就整条作废。 */
+  private applyFetchedUrlTitle(
+    url: string,
+    title: string | null,
+    meta: { sessionId: number; editingFile?: string; insertedAt: number }
+  ): void {
+    if (!title) return;
+    if (meta.sessionId !== this.inputSessionId) return;
+    if ((this.editingMemo?.file ?? undefined) !== meta.editingFile) return;
+    const el = this.inputEl;
+    if (!el || !el.isConnected) return;
+    if (this.inputComposing) {
+      // 组字中：排队（覆盖掉更早排队的那个），compositionend 时重新走一遍校验。
+      this.pendingUrlTitleUpdate = () => {
+        this.applyFetchedUrlTitle(url, title, meta);
+      };
+      return;
+    }
+    try {
+      const value = el.value;
+      const index = this.findBareUrlIndex(value, url, meta.insertedAt);
+      if (index < 0) return;
+      const replacement = formatMarkdownLink(title, url);
+      const selStart = el.selectionStart ?? value.length;
+      const selEnd = el.selectionEnd ?? value.length;
+      const delta = replacement.length - url.length;
+      const end = index + url.length;
+      const shift = (pos: number): number =>
+        pos <= index
+          ? pos
+          : pos >= end
+            ? pos + delta
+            : index + replacement.length;
+      const nextStart = shift(selStart);
+      const nextEnd = shift(selEnd);
+      // 走 replaceTextareaRange 而不是直接改 value：浏览器 Ctrl+Z 撤销栈要留着。
+      replaceTextareaRange(el, index, end, replacement);
+      el.setSelectionRange(nextStart, nextEnd);
+      if (!this.editingMemo) this.saveDraft(el.value);
+      this.autoResizeInput();
+      this.syncInputCardContentState();
+    } catch (error: unknown) {
+      console.error("[Mote] Failed to apply fetched URL title:", error);
+    }
   }
 
   /**
@@ -1543,6 +1858,8 @@ export class MemoriaView extends ItemView {
   private async submitMemo(): Promise<void> {
     const text = this.inputEl.value.trim();
     if (!text) return;
+    // 发送即结束本次输入会话：还挂在路上的"标题回填"回调必须作废。
+    this.inputSessionId++;
     const wasEditing = this.editingMemo !== null;
     try {
       if (this.editingMemo) {
@@ -1604,6 +1921,8 @@ export class MemoriaView extends ItemView {
       this.autoResizeInput();
       // v2.0.17: 清空后让输入卡片回到收起态
       this.syncInputCardContentState();
+      // 草稿已经发出去（或编辑已退出），回响条不该继续挂着上一条草稿的结果
+      this.writingEcho?.reset();
       // v2.2.0: 移动端 FAB 模式下，发送成功后自动收回到 FAB 入口
       //   - 仅 fab 模式 + 新建（不是编辑）+ 已开启清空 时收起
       //   - 不打扰编辑模式（编辑路径自有逻辑）
@@ -1906,6 +2225,9 @@ export class MemoriaView extends ItemView {
   private enterEditMode(memo: Memo): void {
     // 进入编辑前，把当前未发送草稿存起来（如果有）
     if (this.inputEl.value.trim()) this.saveDraft(this.inputEl.value);
+    // 换了输入内容：还在路上的异步标题回填一律作废。
+    this.inputSessionId++;
+    this.pendingUrlTitleUpdate = null;
     this.editingMemo = memo;
     this.inputEl.value = memo.content;
     // v1.6.0: 把 memo 时间填进 datetime input（格式 yyyy-MM-ddTHH:mm，本地时区）
@@ -1923,6 +2245,9 @@ export class MemoriaView extends ItemView {
     this.updateEditBanner();
     // v1.1.8: 按 memo 内容重算高度
     this.autoResizeInput();
+    // 编辑的是一条已存在的 memo：换掉草稿后重新评估回响（会排除这条 memo 自己）
+    this.writingEcho?.reset();
+    this.writingEcho?.schedule();
   }
 
   /** 退出编辑模式，恢复新建笔记状态
@@ -1930,6 +2255,8 @@ export class MemoriaView extends ItemView {
    *  v1.6.0: 清空 datetime input
    */
   private exitEditMode(): void {
+    this.inputSessionId++;
+    this.pendingUrlTitleUpdate = null;
     this.editingMemo = null;
     this.inputEl.value = this.loadDraft();
     if (this.editDateTimeEl) this.editDateTimeEl.value = "";
@@ -1938,6 +2265,8 @@ export class MemoriaView extends ItemView {
     this.autoResizeInput();
     // v2.0.17: 恢复的草稿可能为空 → 收起态；非空 → 展开态
     this.syncInputCardContentState();
+    this.writingEcho?.reset();
+    if (this.inputEl.value.trim()) this.writingEcho?.schedule();
     // v2.2.0: 移动端 FAB 模式下，退出编辑且无草稿时收回 FAB 入口
     if (this.isFabMode() && !this.inputEl.value.trim()) {
       this.collapseFabInput(true);
@@ -2001,6 +2330,10 @@ export class MemoriaView extends ItemView {
   /** Bring a note referenced by an AI insight into view instead of opening its
    *  Markdown file. Filters are cleared so the target is guaranteed to render. */
   public revealMemo(target: MemoTarget): void {
+    // 手机上输入卡片是展开态会盖住目标卡片：先收起来再定位。
+    if (this.isFabMode() && this.contentEl.hasClass("is-fab-expanded")) {
+      this.collapseFabInput(true);
+    }
     // 一 memo 一文件后，路径就是身份：直接命中，不需要 date/time/正文兜底。
     const targetMemo = this.store
       .getAll()
@@ -2051,6 +2384,7 @@ export class MemoriaView extends ItemView {
     this.syncContentWidth();
     this.syncSidebarLayout();
     this.syncInsightEntry();
+    this.writingEcho?.syncState();
     this.renderSidebar();
     this.renderList();
   }
@@ -2187,6 +2521,8 @@ export class MemoriaView extends ItemView {
       cls: "memoria-sidebar-section",
       text: t("sidebar.section.views"),
     });
+    // 每日回顾是"视图"的第一项：排在 2px 进度线之后，和其余视图入口同一层级。
+    this.renderDailyReviewEntry(this.sidebarEl, memos);
     const presets: Array<{
       key: Filter["preset"];
       icon: string;
@@ -2243,6 +2579,113 @@ export class MemoriaView extends ItemView {
       }
     }
 
+    // 保存的筛选
+    const savedFilters = this.settings.savedFilters ?? [];
+    if (savedFilters.length > 0) {
+      this.sidebarEl.createDiv({
+        cls: "memoria-sidebar-section",
+        text: t("sidebar.savedFilters"),
+      });
+      const now = new Date();
+      for (const saved of savedFilters) {
+        const el = this.sidebarEl.createDiv({
+          cls:
+            "memoria-nav-item memoria-saved-filter" +
+            (this.isSavedFilterActive(saved) ? " active" : ""),
+        });
+        const icon = el.createDiv({ cls: "memoria-nav-icon" });
+        setIcon(icon, "bookmark");
+        el.createSpan({ cls: "memoria-nav-text", text: saved.name });
+        el.createSpan({
+          cls: "memoria-nav-count",
+          text: String(countSavedFilter(memos, saved, now)),
+        });
+        el.addEventListener("click", () => {
+          this.applySavedFilter(saved);
+          this.closeSidebarAfterPick();
+        });
+        el.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.showSavedFilterMenu(e, saved);
+        });
+      }
+    }
+
+    // 常用标签（置顶到侧栏的 #tag）—— 真正的 button，键盘可达
+    const pinnedTags = (this.settings.pinnedTags ?? []).filter((tag) => !!tag);
+    if (pinnedTags.length > 0) {
+      this.sidebarEl.createDiv({
+        cls: "memoria-sidebar-section",
+        text: t("sidebar.pinnedTags"),
+      });
+      const pinnedRow = this.sidebarEl.createDiv({
+        cls: "memoria-pinned-tags-row",
+      });
+      for (const tag of pinnedTags) {
+        const pill = pinnedRow.createEl("button", {
+          cls:
+            "memoria-pinned-tag" + (this.filter.tag === tag ? " active" : ""),
+          text: `#${tag}`,
+          attr: { type: "button" },
+        });
+        pill.addEventListener("click", () => {
+          this.filter.tag = this.filter.tag === tag ? null : tag;
+          this.filter.preset = "all";
+          this.pageLimit = this.getInitialPageLimit();
+          this.renderAll();
+          this.closeSidebarAfterPick();
+        });
+        pill.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.showTagMenu(e, tag);
+        });
+      }
+    }
+
+    // 标签（可选 + 折叠）—— 紧跟置顶标签，和"标签"这一组放在一起
+    if (this.settings.showSidebarTags) {
+      const tagCount = new Map<string, number>();
+      for (const m of memos)
+        for (const t of m.tags) {
+          if (RESERVED_TAGS.has(t)) continue;
+          tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
+        }
+
+      if (tagCount.size) {
+        const sectionHead = this.sidebarEl.createDiv({
+          cls: "memoria-sidebar-section memoria-section-collapsible",
+        });
+        const tagArrow = sectionHead.createSpan({
+          cls: "memoria-section-arrow",
+        });
+        setIcon(tagArrow, this.tagsExpanded ? "chevron-down" : "chevron-right");
+        sectionHead.createSpan({ text: `${t("sidebar.section.tags")} (${tagCount.size})` });
+        const manageBtn = sectionHead.createEl("button", {
+          cls: "memoria-icon-btn memoria-tag-manage-btn",
+          attr: {
+            type: "button",
+            "aria-label": t("tags.manage.open"),
+            title: t("tags.manage.open"),
+          },
+        });
+        setIcon(manageBtn, "sliders-horizontal");
+        manageBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.openTagManage();
+        });
+        sectionHead.addEventListener("click", () => {
+          this.tagsExpanded = !this.tagsExpanded;
+          this.renderSidebar();
+        });
+        if (this.tagsExpanded) {
+          const tree = this.buildTagTree(tagCount);
+          this.renderTagTree(this.sidebarEl, tree, 0);
+        }
+      }
+    }
+
     // 年份（v2.3.0: 可在设置里隐藏，跨度长的用户右侧列表太长会有视觉干扰）
     const yearCount = new Map<string, number>();
     for (const m of memos) {
@@ -2274,35 +2717,6 @@ export class MemoriaView extends ItemView {
           this.renderAll();
           this.closeSidebarAfterPick();
         });
-      }
-    }
-
-    // 标签（可选 + 折叠）
-    if (this.settings.showSidebarTags) {
-      const tagCount = new Map<string, number>();
-      for (const m of memos)
-        for (const t of m.tags) {
-          if (RESERVED_TAGS.has(t)) continue;
-          tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
-        }
-
-      if (tagCount.size) {
-        const sectionHead = this.sidebarEl.createDiv({
-          cls: "memoria-sidebar-section memoria-section-collapsible",
-        });
-        const tagArrow = sectionHead.createSpan({
-          cls: "memoria-section-arrow",
-        });
-        setIcon(tagArrow, this.tagsExpanded ? "chevron-down" : "chevron-right");
-        sectionHead.createSpan({ text: `${t("sidebar.section.tags")} (${tagCount.size})` });
-        sectionHead.addEventListener("click", () => {
-          this.tagsExpanded = !this.tagsExpanded;
-          this.renderSidebar();
-        });
-        if (this.tagsExpanded) {
-          const tree = this.buildTagTree(tagCount);
-          this.renderTagTree(this.sidebarEl, tree, 0);
-        }
       }
     }
   }
@@ -2529,6 +2943,88 @@ export class MemoriaView extends ItemView {
         input.select();
       }, 50);
     });
+  }
+
+  /** 侧栏的每日回顾入口：一条规则线上的紧凑按钮 + 剩余张数。 */
+  private renderDailyReviewEntry(parent: HTMLElement, memos: Memo[]): void {
+    const config = this.settings.dailyReview ?? DEFAULT_DAILY_REVIEW;
+    if (!config.enabled) return;
+    const todayStr = fmtDateLocal(new Date());
+    const vaultKey = this.app.vault.getName();
+    // 启动扫描还没跑完时不能抽牌：候选池是空的，会把"今天"锁死成一副空牌。
+    const loaded =
+      typeof this.store?.isLoaded === "function" ? this.store.isLoaded() : true;
+    const deck = readDailyDeck(undefined, vaultKey);
+    const remaining = loaded
+      ? getRemainingReviewCount(
+          memos,
+          config,
+          todayStr,
+          this.settings.enableSmartReview,
+          undefined,
+          vaultKey
+        )
+      : 0;
+    const btn = parent.createEl("button", {
+      cls: "memoria-nav-item memoria-daily-review-entry",
+      attr: { type: "button" },
+    });
+    setIcon(btn.createSpan({ cls: "memoria-daily-review-entry-icon" }), "book-open-check");
+    btn.createSpan({
+      cls: "memoria-daily-review-entry-label",
+      text: t("dailyReview.entry"),
+    });
+    if (remaining > 0) {
+      btn.createSpan({
+        cls: "memoria-daily-review-entry-count",
+        text: String(remaining),
+      });
+    } else if (
+      loaded &&
+      deck &&
+      deck.date === todayStr &&
+      deck.files.length > 0
+    ) {
+      setIcon(btn.createSpan({ cls: "memoria-daily-review-entry-done" }), "check");
+    }
+    btn.addEventListener("click", () => {
+      this.closeSidebarAfterPick();
+      this.openDailyReview();
+    });
+  }
+
+  /** 打开沉浸式每日回顾弹窗（命令面板入口也走这里）。 */
+  public openDailyReview(): void {
+    const handle = openDailyReviewModal({
+      app: this.app,
+      store: this.store,
+      settings: this.settings,
+      saveSettings: () => this.plugin.saveSettings(),
+      onClose: () => this.renderSidebar(),
+      vaultKey: this.app.vault.getName(),
+      sendHotkey: this.settings.sendHotkey,
+      onStoreChange: (cb) => this.store.onChange(cb),
+      enhanceCardBody: (bodyEl, memo) => {
+        this.wrapWideTables(bodyEl);
+        this.bindInternalLinks(bodyEl, memo);
+        this.bindTaskCheckboxes(bodyEl, memo, bodyEl.textContent ?? "");
+      },
+    });
+    this.trackModalCloser(handle.close);
+  }
+
+  /** 登记一个弹窗的关闭函数：视图卸载时统一关掉，避免留下幽灵蒙版。 */
+  private trackModalCloser(close: (() => void) | null | undefined): void {
+    if (typeof close !== "function") return;
+    const wrapped = () => {
+      this.modalClosers.delete(wrapped);
+      try {
+        close();
+      } catch (error) {
+        console.error("[Mote] Failed to close modal:", error);
+      }
+    };
+    this.modalClosers.add(wrapped);
   }
 
   /**
@@ -2789,7 +3285,608 @@ export class MemoriaView extends ItemView {
         this.renderAll();
         this.closeSidebarAfterPick();
       });
+      el.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.showTagMenu(e, c.full);
+      });
       if (c.children.size) this.renderTagTree(wrap, c, depth + 1);
+    }
+  }
+
+  // ====================== 标签治理 ======================
+
+  /** 非保留标签 → 出现次数。 */
+  private collectTagCounts(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const memo of this.store.getAll()) {
+      for (const tag of memo.tags) {
+        if (RESERVED_TAGS.has(tag)) continue;
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }
+
+  public openTagManage(): void {
+    const tags = [...this.collectTagCounts().entries()].map(([tag, count]) => ({
+      tag,
+      count,
+    }));
+    const handle = openTagManageModal({
+      tags,
+      pinnedTags: this.settings.pinnedTags ?? [],
+      onTogglePin: (tag) => {
+        void this.togglePinnedTag(tag);
+      },
+      onRename: (oldTag, newTag, includeChildren) => {
+        void this.runTagRename(oldTag, newTag, includeChildren);
+      },
+      onRemove: (tag, includeChildren) => {
+        void this.runTagRemove(tag, includeChildren);
+      },
+    });
+    this.trackModalCloser(handle.close);
+  }
+
+  private showTagMenu(evt: MouseEvent, tag: string): void {
+    const menu = new Menu();
+    const isPinned = (this.settings.pinnedTags ?? []).includes(tag);
+    menu.addItem((item) =>
+      item
+        .setTitle(isPinned ? t("tags.manage.unpin") : t("tags.manage.pin"))
+        .setIcon(isPinned ? "pin-off" : "pin")
+        .onClick(() => {
+          void this.togglePinnedTag(tag);
+        })
+    );
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle(t("tags.manage.rename"))
+        .setIcon("pencil")
+        .onClick(() => {
+          const handle = openTagRenameModal(
+            tag,
+            [...this.collectTagCounts().keys()],
+            (newTag, includeChildren) => {
+              void this.runTagRename(tag, newTag, includeChildren);
+            }
+          );
+          this.trackModalCloser(handle.close);
+        })
+    );
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle(t("tags.manage.remove"))
+        .setIcon("trash-2")
+        .onClick(() => {
+          void (async () => {
+            const memos = this.store.getAll();
+            const matches = (candidate: string): boolean =>
+              candidate === tag || candidate.startsWith(`${tag}/`);
+            const count = memos.filter((memo) =>
+              memo.tags.some(matches)
+            ).length;
+            const hasChildTags = memos.some((memo) =>
+              memo.tags.some((candidate) => candidate.startsWith(`${tag}/`))
+            );
+            // 从所有笔记里摘标签不可撤销：必须先明确确认。
+            const ok = await this.confirmAsync(
+              t(
+                hasChildTags ? "tags.removeConfirm" : "tags.removeConfirmOnly",
+                { n: count, tag }
+              ),
+              { confirmText: t("tags.removeOk"), warning: true }
+            );
+            if (!ok) return;
+            await this.runTagRemove(tag, true);
+          })().catch((error: unknown) => {
+            console.error("[Mote] Failed to remove tag:", error);
+          });
+        })
+    );
+    menu.showAtMouseEvent(evt);
+  }
+
+  private async togglePinnedTag(tag: string): Promise<void> {
+    const current = this.settings.pinnedTags ?? [];
+    this.settings.pinnedTags = current.includes(tag)
+      ? current.filter((x) => x !== tag)
+      : [...current, tag];
+    try {
+      await this.plugin.saveSettings();
+    } catch (error) {
+      console.error("[Mote] Failed to save pinned tags:", error);
+    }
+    this.renderSidebar();
+  }
+
+  /** 标签改名 / 移除后，把所有引用这个标签的设置一起迁移：
+   *  置顶标签、每日回顾的包含 / 排除标签、保存的筛选查询，以及当前生效的筛选。 */
+  private migrateTagGovernanceSettings(
+    oldTag: string,
+    newTag: string | null,
+    includeChildren: boolean
+  ): void {
+    this.settings.pinnedTags = migrateTagInList(
+      this.settings.pinnedTags ?? [],
+      oldTag,
+      newTag,
+      includeChildren
+    );
+
+    const review = cloneDailyReviewConfig(this.settings.dailyReview);
+    this.settings.dailyReview = {
+      ...review,
+      includeTags: migrateTagInList(
+        review.includeTags,
+        oldTag,
+        newTag,
+        includeChildren
+      ),
+      excludeTags: migrateTagInList(
+        review.excludeTags,
+        oldTag,
+        newTag,
+        includeChildren
+      ),
+    };
+
+    this.settings.savedFilters = (this.settings.savedFilters ?? []).map(
+      (saved) => ({
+        ...saved,
+        query: migrateTagInQuery(
+          saved.query ?? "",
+          oldTag,
+          newTag,
+          includeChildren
+        ),
+      })
+    );
+
+    const remap = (current: string | null): string | null => {
+      if (!current) return current;
+      const hit =
+        current === oldTag ||
+        (includeChildren && current.startsWith(`${oldTag}/`));
+      if (!hit) return current;
+      if (newTag === null) return null;
+      return newTag + current.slice(oldTag.length);
+    };
+    this.filter.tag = remap(this.filter.tag);
+    this.reviewFilters.tag = remap(this.reviewFilters.tag) ?? "";
+  }
+
+  private async runTagRename(
+    oldTag: string,
+    newTag: string,
+    includeChildren: boolean
+  ): Promise<void> {
+    try {
+      const result = await renameTagAcrossStore(
+        this.store,
+        oldTag,
+        newTag,
+        includeChildren
+      );
+      this.migrateTagGovernanceSettings(oldTag, newTag, includeChildren);
+      await this.plugin.saveSettings();
+      const failed = result.failed?.length ?? 0;
+      new Notice(
+        failed > 0
+          ? t("batch.partialFailed", { ok: result.updated, fail: failed })
+          : result.updated > 0
+            ? t("tags.renamed", { from: oldTag, to: newTag, n: result.updated })
+            : t("tags.noChange", { tag: oldTag })
+      );
+      this.renderAll();
+    } catch (error) {
+      console.error("[Mote] Failed to rename tag:", error);
+      new Notice(t("tags.failed", { msg: (error as Error).message }));
+    }
+  }
+
+  private async runTagRemove(
+    tag: string,
+    includeChildren: boolean
+  ): Promise<void> {
+    try {
+      const result = await removeTagAcrossStore(
+        this.store,
+        tag,
+        includeChildren
+      );
+      this.migrateTagGovernanceSettings(tag, null, includeChildren);
+      await this.plugin.saveSettings();
+      const failed = result.failed?.length ?? 0;
+      new Notice(
+        failed > 0
+          ? t("batch.partialFailed", { ok: result.updated, fail: failed })
+          : result.updated > 0
+            ? t("tags.removed", { tag, n: result.updated })
+            : t("tags.noChange", { tag })
+      );
+      this.renderAll();
+    } catch (error) {
+      console.error("[Mote] Failed to remove tag:", error);
+      new Notice(t("tags.failed", { msg: (error as Error).message }));
+    }
+  }
+
+  // ====================== 保存的筛选 ======================
+
+  /** 侧栏标签树 / 日期选中的条件合并进查询，这样保存下来的筛选能完整复现当前列表。 */
+  private getEffectiveSearchQuery(): string {
+    const keyword = this.filter.keyword.trim();
+    const parts: string[] = [];
+    if (this.filter.tag) {
+      const token = `#${this.filter.tag}`;
+      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      // 关键词里已经有同一个 #tag token 就不重复前置。
+      const alreadyThere = new RegExp(`(^|\\s)${escaped}(?=\\s|$)`).test(
+        keyword
+      );
+      if (!alreadyThere) parts.push(token);
+    }
+    if (this.filter.date) parts.push(`date:${this.filter.date}`);
+    else if (this.filter.year) parts.push(`date:${this.filter.year}`);
+    if (keyword) parts.push(keyword);
+    return parts.join(" ").trim();
+  }
+
+  private currentSavedFilterPreset(): NonNullable<SavedFilter["preset"]> {
+    const preset = this.filter.preset as NonNullable<SavedFilter["preset"]>;
+    return SAVED_FILTER_PRESETS.includes(preset) ? preset : "all";
+  }
+
+  private syncSaveFilterButton(): void {
+    const btn = this.saveFilterBtnEl;
+    if (!btn) return;
+    // 回顾预设是随机抽样，保存下来没法复现同一批笔记，不给存。
+    const isReviewPreset =
+      this.filter.preset === "random" || this.filter.preset === "on-this-day";
+    const saveable =
+      !isReviewPreset &&
+      (this.filter.keyword.trim().length > 0 ||
+        !!this.filter.tag ||
+        !!this.filter.year ||
+        !!this.filter.date ||
+        this.filter.preset !== "all");
+    btn.toggleClass("memoria-hidden", !saveable);
+  }
+
+  private openSaveFilter(existing: SavedFilter | null): void {
+    const wasActive = existing ? this.isSavedFilterActive(existing) : false;
+    const handle = openSaveFilterModal(
+      existing ? existing.query : this.getEffectiveSearchQuery(),
+      existing ? existing.preset ?? "all" : this.currentSavedFilterPreset(),
+      existing,
+      (saved) => {
+        void (async () => {
+          const list = [...(this.settings.savedFilters ?? [])];
+          let updatedFilter: SavedFilter | null = null;
+          if (existing) {
+            const idx = list.findIndex((f) => f.id === existing.id);
+            if (idx >= 0) {
+              updatedFilter = { ...existing, ...saved };
+              list[idx] = updatedFilter;
+            }
+          } else {
+            updatedFilter = {
+              id: `sf-${Date.now().toString(36)}-${Math.random()
+                .toString(36)
+                .slice(2, 6)}`,
+              ...saved,
+            };
+            list.push(updatedFilter);
+          }
+          this.settings.savedFilters = list;
+          try {
+            await this.plugin.saveSettings();
+          } catch (error) {
+            console.error("[Mote] Failed to save filter:", error);
+          }
+          new Notice(t("filters.saved", { name: saved.name }));
+          // 正在用的那条被改过：把改完的结果重新套用一遍，别让列表和侧栏高亮对不上。
+          if (wasActive && updatedFilter) {
+            this.applySavedFilter(updatedFilter);
+          } else {
+            this.renderSidebar();
+          }
+        })().catch((error) => {
+          console.error("[Mote] Failed to save filter:", error);
+        });
+      }
+    );
+    this.trackModalCloser(handle.close);
+  }
+
+  private isSavedFilterActive(saved: SavedFilter): boolean {
+    return (
+      this.filter.preset === (saved.preset ?? "all") &&
+      this.filter.keyword === saved.query.trim() &&
+      !this.filter.tag &&
+      !this.filter.year &&
+      !this.filter.date
+    );
+  }
+
+  private applySavedFilter(saved: SavedFilter): void {
+    this.filter.preset = saved.preset ?? "all";
+    this.filter.tag = null;
+    this.filter.year = null;
+    this.filter.date = null;
+    this.filter.keyword = saved.query.trim();
+    if (this.searchEl) this.searchEl.value = this.filter.keyword;
+    this.pageLimit = this.getInitialPageLimit();
+    this.renderAll();
+  }
+
+  private showSavedFilterMenu(evt: MouseEvent, saved: SavedFilter): void {
+    const menu = new Menu();
+    menu.addItem((item) =>
+      item
+        .setTitle(t("filters.menu.edit"))
+        .setIcon("pencil")
+        .onClick(() => this.openSaveFilter(saved))
+    );
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle(t("filters.menu.delete"))
+        .setIcon("trash-2")
+        .onClick(() => {
+          void (async () => {
+            this.settings.savedFilters = (
+              this.settings.savedFilters ?? []
+            ).filter((f) => f.id !== saved.id);
+            try {
+              await this.plugin.saveSettings();
+            } catch (error) {
+              console.error("[Mote] Failed to delete filter:", error);
+            }
+            new Notice(t("filters.deleted", { name: saved.name }));
+            this.renderSidebar();
+          })().catch((error) => {
+            console.error("[Mote] Failed to delete filter:", error);
+          });
+        })
+    );
+    menu.showAtMouseEvent(evt);
+  }
+
+  // ====================== 批量选择 ======================
+
+  private enterBatchMode(memo?: Memo): void {
+    this.batchMode = true;
+    this.selectedFiles.clear();
+    if (memo) this.selectedFiles.add(memo.file);
+    this.contentEl.addClass("is-batch-mode");
+    this.renderList();
+  }
+
+  private exitBatchMode(): void {
+    if (!this.batchMode && this.selectedFiles.size === 0) return;
+    this.batchMode = false;
+    this.selectedFiles.clear();
+    this.contentEl.removeClass("is-batch-mode");
+    this.renderList();
+  }
+
+  private getSelectedMemos(): Memo[] {
+    return this.store.getAll().filter((m) => this.selectedFiles.has(m.file));
+  }
+
+  /** 批量结果统一播报：有失败就不能只报"成功"。 */
+  private reportBatchOutcome(result: BatchResult, successText: string): void {
+    const failed = result.failed?.length ?? 0;
+    if (failed > 0) {
+      new Notice(
+        result.updated > 0
+          ? t("batch.partialFailed", { ok: result.updated, fail: failed })
+          : t("batch.failed", {
+              msg: result.failed?.[0]?.error ?? String(failed),
+            })
+      );
+      return;
+    }
+    new Notice(successText);
+  }
+
+  private syncBatchBar(): void {
+    const bar = this.batchBarEl;
+    if (!bar) return;
+    if (!this.batchMode) {
+      bar.addClass("memoria-hidden");
+      bar.empty();
+      return;
+    }
+    // 选中集合只允许包含"当前筛选里还看得见"的笔记：
+    // 切了筛选之后留下的幽灵选中会在看不见的情况下被合并 / 删除。
+    const filtered = this.getFilteredMemos();
+    const filteredSet = new Set(filtered.map((m) => m.file));
+    for (const file of [...this.selectedFiles]) {
+      if (!filteredSet.has(file)) this.selectedFiles.delete(file);
+    }
+
+    bar.empty();
+    bar.removeClass("memoria-hidden");
+    bar.createSpan({
+      cls: "memoria-batch-count",
+      text: t("batch.selected", { n: this.selectedFiles.size }),
+    });
+    const actions = bar.createDiv({ cls: "memoria-batch-actions" });
+    const addButton = (
+      icon: string,
+      label: string,
+      handler: () => void,
+      opts?: { cls?: string; disabled?: boolean }
+    ) => {
+      const btn = actions.createEl("button", {
+        cls: "memoria-meta-btn" + (opts?.cls ? ` ${opts.cls}` : ""),
+        attr: { type: "button" },
+      });
+      setIcon(btn.createSpan(), icon);
+      btn.createSpan({ text: label });
+      btn.disabled = opts?.disabled === true;
+      btn.addEventListener("click", handler);
+    };
+
+    // "全选当前"只管当前这一页真正渲染出来的卡片，不是整个筛选结果。
+    const visible = filtered.slice(0, this.pageLimit);
+    const allVisibleSelected =
+      visible.length > 0 &&
+      visible.every((memo) => this.selectedFiles.has(memo.file));
+    addButton(
+      allVisibleSelected ? "x" : "check-check",
+      allVisibleSelected ? t("batch.deselectAll") : t("batch.selectAll"),
+      () => {
+        for (const memo of visible) {
+          if (allVisibleSelected) this.selectedFiles.delete(memo.file);
+          else this.selectedFiles.add(memo.file);
+        }
+        this.renderList();
+      }
+    );
+    const noneSelected = this.selectedFiles.size === 0;
+    addButton("tag", t("batch.addTag"), () => this.openBulkAddTag(), {
+      disabled: noneSelected || this.batchBusy,
+    });
+    addButton(
+      "git-merge",
+      t("batch.merge"),
+      () => {
+        void this.runBatchMerge();
+      },
+      { disabled: this.selectedFiles.size < 2 || this.batchBusy }
+    );
+    addButton(
+      "trash-2",
+      t("batch.delete"),
+      () => {
+        void this.runBatchDelete();
+      },
+      {
+        cls: "memoria-batch-danger",
+        disabled: noneSelected || this.batchBusy,
+      }
+    );
+    addButton("x", t("batch.cancel"), () => this.exitBatchMode());
+  }
+
+  private openBulkAddTag(): void {
+    if (this.batchBusy) return;
+    const selected = this.getSelectedMemos();
+    if (!selected.length) {
+      new Notice(t("batch.nothingSelected"));
+      return;
+    }
+    const handle = openBulkAddTagModal([...this.collectTagCounts().keys()], (tag) => {
+      void (async () => {
+        if (this.batchBusy) return;
+        this.batchBusy = true;
+        this.syncBatchBar();
+        try {
+          // 弹窗开着的时候列表可能已经变了：确认之后再读一次选中集合。
+          const freshSelected = this.getSelectedMemos();
+          if (!freshSelected.length) {
+            new Notice(t("batch.nothingSelected"));
+            return;
+          }
+          const result = await bulkAddTag(this.store, freshSelected, tag);
+          this.reportBatchOutcome(
+            result,
+            t("batch.tagged", { n: result.updated, tag })
+          );
+          this.exitBatchMode();
+        } catch (error) {
+          console.error("[Mote] Failed to add tag to selection:", error);
+          new Notice(t("batch.failed", { msg: (error as Error).message }));
+        } finally {
+          this.batchBusy = false;
+          this.syncBatchBar();
+        }
+      })().catch((error: unknown) => {
+        console.error("[Mote] Failed to add tag to selection:", error);
+      });
+    });
+    this.trackModalCloser(handle.close);
+  }
+
+  private async runBatchMerge(): Promise<void> {
+    if (this.batchBusy) return;
+    const selected = this.getSelectedMemos();
+    if (selected.length < 2) {
+      new Notice(t("batch.needTwo"));
+      return;
+    }
+    const backlinks = this.getBacklinksMap();
+    const linkedCount = selected.filter(
+      (memo) => (backlinks.get(memo.file)?.length ?? 0) > 0
+    ).length;
+    const ok = await this.confirmAsync(
+      linkedCount > 0
+        ? t("batch.mergeBacklinkWarn", {
+            n: selected.length,
+            linked: linkedCount,
+          })
+        : t("batch.confirmMerge", { n: selected.length }),
+      { confirmText: t("batch.mergeOk"), warning: false }
+    );
+    if (!ok) return;
+    this.batchBusy = true;
+    this.syncBatchBar();
+    try {
+      const freshSelected = this.getSelectedMemos();
+      if (freshSelected.length < 2) {
+        new Notice(t("batch.needTwo"));
+        return;
+      }
+      const result = await mergeSelectedMemos(this.store, freshSelected);
+      this.reportBatchOutcome(result, t("batch.merged", { n: result.updated }));
+      this.exitBatchMode();
+    } catch (error) {
+      console.error("[Mote] Failed to merge selection:", error);
+      new Notice(t("batch.failed", { msg: (error as Error).message }));
+    } finally {
+      this.batchBusy = false;
+      this.syncBatchBar();
+    }
+  }
+
+  private async runBatchDelete(): Promise<void> {
+    if (this.batchBusy) return;
+    const selected = this.getSelectedMemos();
+    if (!selected.length) {
+      new Notice(t("batch.nothingSelected"));
+      return;
+    }
+    const ok = await this.confirmAsync(
+      t("batch.confirmDelete", { n: selected.length })
+    );
+    if (!ok) return;
+    this.batchBusy = true;
+    this.syncBatchBar();
+    try {
+      const freshSelected = this.getSelectedMemos();
+      if (!freshSelected.length) {
+        new Notice(t("batch.nothingSelected"));
+        return;
+      }
+      const result = await bulkDeleteMemos(this.store, freshSelected);
+      this.reportBatchOutcome(
+        result,
+        t("batch.deleted", { n: result.updated })
+      );
+      this.exitBatchMode();
+    } catch (error) {
+      console.error("[Mote] Failed to delete selection:", error);
+      new Notice(t("batch.failed", { msg: (error as Error).message }));
+    } finally {
+      this.batchBusy = false;
+      this.syncBatchBar();
     }
   }
 
@@ -3076,6 +4173,9 @@ export class MemoriaView extends ItemView {
 
   private renderList(): void {
     this.clearConnectionDrawers();
+    // 追记框马上要被整列表重建干掉：先记住哪些是展开的，渲染完原样恢复。
+    const reopenFollowUps = new Set(this.openFollowUpFiles);
+    closeAllInlineFollowUps(this.listEl);
     this.listEl.empty();
     this.childComponent.unload();
     this.childComponent = new Component();
@@ -3087,6 +4187,8 @@ export class MemoriaView extends ItemView {
     // v2.0.13: filter.tag 变化时同步 placeholder 提示
     //   （在 renderList 这个统一入口里调，所有 filter 变更路径都能覆盖）
     this.updateEditBanner();
+    this.syncSaveFilterButton();
+    this.syncBatchBar();
 
     const memos = this.getFilteredMemos();
     this.syncContextHeader(memos.length);
@@ -3243,6 +4345,49 @@ export class MemoriaView extends ItemView {
       const more = this.listEl.createDiv({ cls: "memoria-load-more" });
       more.setText(t("list.loadMore", { n: memos.length - this.pageLimit }));
     }
+
+    // 后台重绘打断过的追记框：只要这张卡片还在，就静默恢复（不 toggle）。
+    for (const file of reopenFollowUps) {
+      const memo = memos.find((m) => m.file === file);
+      if (!memo) continue;
+      const card = this.findMemoCard(memo);
+      if (!card) continue;
+      const btn = card.querySelector<HTMLButtonElement>(
+        ".memoria-card-followup"
+      );
+      this.openCardFollowUp(card, memo, btn ?? undefined, false);
+    }
+  }
+
+  /** 打开 / 收起某张卡片上的原地追记框；草稿与展开态都由 view 记住，
+   *  这样列表被后台重绘之后还能原样恢复。 */
+  private openCardFollowUp(
+    card: HTMLElement,
+    memo: Memo,
+    followUpBtn?: HTMLButtonElement,
+    toggle = true
+  ): void {
+    openInlineFollowUp(card, memo, {
+      app: this.app,
+      sendHotkey: this.settings.sendHotkey ?? "ctrl-enter",
+      toggle,
+      initialDraft: this.followUpDrafts.get(memo.file) ?? "",
+      onDraftChange: (draft) => {
+        if (draft) this.followUpDrafts.set(memo.file, draft);
+        else this.followUpDrafts.delete(memo.file);
+      },
+      onStateChange: (open) => {
+        if (open) this.openFollowUpFiles.add(memo.file);
+        else this.openFollowUpFiles.delete(memo.file);
+        followUpBtn?.toggleClass("is-active", open);
+        followUpBtn?.setAttr("aria-expanded", String(open));
+      },
+      onSubmit: async (body) => {
+        this.followUpDrafts.delete(memo.file);
+        this.openFollowUpFiles.delete(memo.file);
+        await this.store.addMemo(body);
+      },
+    });
   }
 
   /**
@@ -3410,6 +4555,23 @@ export class MemoriaView extends ItemView {
     );
   }
 
+  private buildThread(memo: Memo): ThreadChain {
+    const memos =
+      typeof this.store?.getAll === "function" ? this.store.getAll() : [];
+    return buildThreadChain(
+      memo,
+      memos ?? [],
+      this.app?.metadataCache?.resolvedLinks
+    );
+  }
+
+  private findMemoCard(memo: Memo): HTMLElement | null {
+    const key = memoCardKey(memo);
+    const cards = this.listEl?.querySelectorAll<HTMLElement>(".memoria-card");
+    if (!cards) return null;
+    return Array.from(cards).find((el) => el.dataset.memoKey === key) ?? null;
+  }
+
   private renderMemoCard(
     parent: HTMLElement,
     memo: Memo,
@@ -3426,19 +4588,60 @@ export class MemoriaView extends ItemView {
     card.dataset.memoKey = memoCardKey(memo);
     // Desktop drag selects text; double-click still edits. Mobile keeps native selection.
     card.addEventListener("dblclick", (e) => {
+      // 批量模式下双击只应该选文本，绝不能误入编辑模式。
+      if (this.batchMode) return;
       if (Platform.isMobile) return;
       const target = e.target as Element;
       if (
         target.closest(
-          "a, button, input, textarea, select, img, .memoria-img-cell, .memoria-tag-pill, .memoria-connections-drawer"
+          "a, button, input, textarea, select, img, .memoria-img-cell, .memoria-tag-pill, .memoria-connections-drawer, .memoria-inline-followup, .memoria-batch-check"
         )
       )
         return;
       this.enterEditMode(memo);
     });
+    if (this.batchMode === true) {
+      // 批量模式下整张卡片都是勾选热区（排除交互控件与正在划选文本的情况）。
+      card.addEventListener("click", (e) => {
+        const target = e.target as Element | null;
+        if (
+          target?.closest?.(
+            "a, button, input, textarea, select, img, .memoria-img-cell, .memoria-tag-pill, .memoria-card-actions, .memoria-connections-drawer, .memoria-inline-followup, .memoria-batch-check"
+          )
+        ) {
+          return;
+        }
+        const selection =
+          activeDocument.defaultView?.getSelection()?.toString() ?? "";
+        if (selection.trim()) return;
+        const selected = !this.selectedFiles.has(memo.file);
+        if (selected) this.selectedFiles.add(memo.file);
+        else this.selectedFiles.delete(memo.file);
+        card.toggleClass("is-batch-selected", selected);
+        const check = card.querySelector<HTMLInputElement>(".memoria-batch-check");
+        if (check) check.checked = selected;
+        this.syncBatchBar();
+      });
+    }
 
     // Col 1: 纯净时间锚点（不显示冗余 .md 文件名）
     const timeCol = card.createDiv({ cls: "memoria-card-time-col" });
+    if (this.batchMode === true) {
+      const check = timeCol.createEl("input", {
+        cls: "memoria-batch-check",
+        attr: { type: "checkbox", "aria-label": t("batch.select") },
+      });
+      check.checked = this.selectedFiles.has(memo.file);
+      if (check.checked) card.addClass("is-batch-selected");
+      check.addEventListener("click", (e) => e.stopPropagation());
+      check.addEventListener("change", (e) => {
+        e.stopPropagation();
+        if (check.checked) this.selectedFiles.add(memo.file);
+        else this.selectedFiles.delete(memo.file);
+        card.toggleClass("is-batch-selected", check.checked);
+        this.syncBatchBar();
+      });
+    }
     timeCol.createSpan({
       cls: "memoria-card-time",
       text: memo.time,
@@ -3565,6 +4768,12 @@ export class MemoriaView extends ItemView {
           this.pageLimit = this.getInitialPageLimit();
           this.renderAll();
         });
+        // 右键直接进标签治理：侧栏标签树关掉时也照样能管理标签。
+        pill.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.showTagMenu(e, tagName);
+        });
       }
     }
 
@@ -3628,6 +4837,21 @@ export class MemoriaView extends ItemView {
     relatedBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.openConnectionsDrawer(card, memo, backlinks, "related", true);
+    });
+
+    const followUpBtn = actions.createEl("button", {
+      cls: "memoria-icon-btn memoria-card-followup",
+      attr: {
+        type: "button",
+        "aria-expanded": "false",
+        "aria-label": t("card.followup"),
+        title: t("card.followup"),
+      },
+    });
+    setIcon(followUpBtn, "message-square-plus");
+    followUpBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.openCardFollowUp(card, memo, followUpBtn, true);
     });
 
     if (this.settings.aiEnabled) {
@@ -4015,6 +5239,25 @@ export class MemoriaView extends ItemView {
         .setIcon("pencil")
         .onClick(() => this.enterEditMode(memo))
     );
+    const thread = this.buildThread(memo);
+    if (thread.nodes.length >= 2) {
+      menu.addItem((item) =>
+        item
+          .setTitle(t("card.viewThread"))
+          .setIcon("git-branch")
+          .onClick(() => {
+            const card = this.findMemoCard(memo);
+            if (!card) return;
+            this.openConnectionsDrawer(
+              card,
+              memo,
+              this.getBacklinksMap().get(memo.file) ?? [],
+              "thread",
+              true
+            );
+          })
+      );
+    }
     // v1.2.1: 菜单里的"引用"与"相关笔记"均已提到卡片操作栏，避免重复
     menu.addItem((item) =>
       item
@@ -4045,11 +5288,18 @@ export class MemoriaView extends ItemView {
           }
         })
     );
+    // 批量选择是"对这条笔记做批量操作"，放在导出之后、删除分隔线之前。
+    menu.addItem((item) =>
+      item
+        .setTitle(t("batch.cardMenu"))
+        .setIcon("list-checks")
+        .onClick(() => this.enterBatchMode(memo))
+    );
     menu.addSeparator();
     menu.addItem((item) =>
       item
         .setTitle(t("card.delete"))
-        .setIcon("trash")
+        .setIcon("trash-2")
         .onClick(async () => {
           // 使用自定义确认浮层（替代浏览器原生 confirm()）
           // 原因：原生 confirm() 是 modal blocking 弹窗，关闭后会把焦点还给
@@ -4116,10 +5366,11 @@ export class MemoriaView extends ItemView {
     card: HTMLElement,
     memo: Memo,
     backlinks: BacklinkEntry[],
-    initialTab: "backlinks" | "related",
+    initialTab: "backlinks" | "related" | "thread",
     scrollIntoView = false
   ): void {
-    const tab: "backlinks" | "related" =
+    const threadChain = this.buildThread(memo);
+    const tab: "backlinks" | "related" | "thread" =
       initialTab === "backlinks" && backlinks.length === 0 ? "related" : initialTab;
 
     const existing = card.querySelector<HTMLElement>(".memoria-connections-drawer");
@@ -4146,29 +5397,32 @@ export class MemoriaView extends ItemView {
     }
 
     const head = drawer.createDiv({ cls: "memoria-connections-head" });
-    if (backlinks.length > 0) {
+    const showThreadTab = threadChain.nodes.length >= 2 || tab === "thread";
+    if (backlinks.length > 0 || showThreadTab) {
       const tabs = head.createDiv({
         cls: "memoria-connections-tabs",
         attr: { role: "tablist" },
       });
-      const backlinksTab = tabs.createEl("button", {
-        cls: "memoria-connections-tab" + (tab === "backlinks" ? " is-active" : ""),
-        text:
-          backlinks.length === 1
-            ? t("card.backlinkOne")
-            : t("card.backlinks", { n: backlinks.length }),
-        attr: {
-          type: "button",
-          role: "tab",
-          "aria-selected": tab === "backlinks" ? "true" : "false",
-        },
-      });
-      backlinksTab.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (tab !== "backlinks") {
-          this.openConnectionsDrawer(card, memo, backlinks, "backlinks", false);
-        }
-      });
+      if (backlinks.length > 0) {
+        const backlinksTab = tabs.createEl("button", {
+          cls: "memoria-connections-tab" + (tab === "backlinks" ? " is-active" : ""),
+          text:
+            backlinks.length === 1
+              ? t("card.backlinkOne")
+              : t("card.backlinks", { n: backlinks.length }),
+          attr: {
+            type: "button",
+            role: "tab",
+            "aria-selected": tab === "backlinks" ? "true" : "false",
+          },
+        });
+        backlinksTab.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (tab !== "backlinks") {
+            this.openConnectionsDrawer(card, memo, backlinks, "backlinks", false);
+          }
+        });
+      }
 
       const relatedTab = tabs.createEl("button", {
         cls: "memoria-connections-tab" + (tab === "related" ? " is-active" : ""),
@@ -4185,6 +5439,24 @@ export class MemoriaView extends ItemView {
           this.openConnectionsDrawer(card, memo, backlinks, "related", false);
         }
       });
+
+      if (showThreadTab) {
+        const threadTab = tabs.createEl("button", {
+          cls: "memoria-connections-tab" + (tab === "thread" ? " is-active" : ""),
+          text: t("card.threadTab", { n: threadChain.nodes.length }),
+          attr: {
+            type: "button",
+            role: "tab",
+            "aria-selected": tab === "thread" ? "true" : "false",
+          },
+        });
+        threadTab.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (tab !== "thread") {
+            this.openConnectionsDrawer(card, memo, backlinks, "thread", false);
+          }
+        });
+      }
     } else {
       head.createSpan({
         cls: "memoria-connections-single-title",
@@ -4274,6 +5546,17 @@ export class MemoriaView extends ItemView {
           this.openBacklinkEntry(entry, memo.file, newLeaf);
         });
       }
+    } else if (tab === "thread") {
+      renderThreadTimeline(bodyEl, threadChain, memo, {
+        onReveal: (file) => this.revealMemo({ file }),
+        onFollowUp: () => {
+          // 抽屉里的「继续追记」只展开，不 toggle（已经开着就聚焦）。
+          const btn = card.querySelector<HTMLButtonElement>(
+            ".memoria-card-followup"
+          );
+          this.openCardFollowUp(card, memo, btn ?? undefined, false);
+        },
+      });
     } else {
       const related = this.getRelatedService();
       const semantic = related.getSemanticIndex();
@@ -4302,7 +5585,8 @@ export class MemoriaView extends ItemView {
             parent: HTMLElement,
             item: (typeof items)[number]
           ) => {
-            const row = parent.createEl("button", {
+            const rowWrap = parent.createDiv({ cls: "memoria-connections-row" });
+            const row = rowWrap.createEl("button", {
               cls: "memoria-connections-item",
               attr: { type: "button" },
             });
@@ -4335,6 +5619,20 @@ export class MemoriaView extends ItemView {
             row.addEventListener("click", (e) => {
               e.stopPropagation();
               this.revealMemo({ file: item.memo.file });
+            });
+
+            const quoteBtn = rowWrap.createEl("button", {
+              cls: "memoria-connections-quote-btn",
+              attr: {
+                type: "button",
+                "aria-label": t("related.quoteAction"),
+                title: t("related.quoteAction"),
+              },
+            });
+            setIcon(quoteBtn, "quote");
+            quoteBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              this.quoteMemo(item.memo);
             });
           };
 
@@ -4426,8 +5724,13 @@ export class MemoriaView extends ItemView {
 
   /**
    * 自定义异步确认浮层（替代浏览器原生 confirm()，避免焦点劫持）。
+   * `options.confirmText` 换掉按钮文案；`options.warning === false` 用普通主按钮
+   * （合并这类"可恢复"操作），默认仍是醒目的警告按钮。
    */
-  private confirmAsync(message: string): Promise<boolean> {
+  private confirmAsync(
+    message: string,
+    options?: { confirmText?: string; warning?: boolean }
+  ): Promise<boolean> {
     return new Promise((resolve) => {
       const backdrop = activeDocument.body.createDiv({
         cls: "memoria-modal-backdrop",
@@ -4436,7 +5739,10 @@ export class MemoriaView extends ItemView {
       box.createDiv({ cls: "memoria-modal-title", text: message });
       const btns = box.createDiv({ cls: "memoria-modal-btns" });
       const cancel = btns.createEl("button", { text: t("input.cancel") });
-      const ok = btns.createEl("button", { text: t("notice.confirmDeleteOk"), cls: "mod-warning" });
+      const ok = btns.createEl("button", {
+        text: options?.confirmText ?? t("notice.confirmDeleteOk"),
+        cls: options?.warning === false ? "mod-cta" : "mod-warning",
+      });
 
       // v1.1.15: 视图关闭时自动清理 —— 之前弹窗出现后切视图 / 关插件，
       //   backdrop 会作为幽灵蒙版留在 DOM 上。
@@ -4470,12 +5776,10 @@ export class MemoriaView extends ItemView {
         window.setTimeout(() => resolve(result), 0);
       };
       const onKey = (e: KeyboardEvent) => {
+        // 只认 Esc。确认按钮不默认聚焦，Enter 绝不能替用户按下"确认删除"。
         if (e.key === "Escape") {
           e.preventDefault();
           close(false);
-        } else if (e.key === "Enter") {
-          e.preventDefault();
-          close(true);
         }
       };
 
@@ -4498,8 +5802,8 @@ export class MemoriaView extends ItemView {
         activeDocument.addEventListener("mouseup", up, true);
       });
       activeDocument.addEventListener("keydown", onKey, true);
-      // 默认聚焦「确认」按钮，方便键盘 Enter
-      window.setTimeout(() => ok.focus(), 20);
+      // 默认聚焦「取消」：破坏性操作必须由用户主动点确认（或 Tab 到确认按钮再回车）。
+      window.setTimeout(() => cancel.focus(), 20);
     });
   }
 
@@ -4685,6 +5989,10 @@ export class MemoriaView extends ItemView {
     void this.app.workspace.revealLeaf(this.leaf);
     // 先退出编辑模式（如果有）
     if (this.editingMemo) this.exitEditMode();
+    // 手机上输入卡片可能还收着：引用来源必须能立刻看到输入框。
+    if (this.isFabMode() && !this.contentEl.hasClass("is-fab-expanded")) {
+      this.expandFabInput();
+    }
 
     const block = `[[${file.replace(/\.md$/, "")}|↗]]\n\n`;
 
@@ -4704,7 +6012,49 @@ export class MemoriaView extends ItemView {
     this.autoResizeInput();
     // v2.0.17: 引用一定使输入框有内容 → 保持展开态
     this.syncInputCardContentState();
+    this.writingEcho?.schedule();
     new Notice(t("notice.quoted"));
+  }
+
+  /** 往日回响里的"引用"按钮：在光标处插入紧凑双链，不抢走输入框焦点。 */
+  private insertEchoQuote(memo: Memo): void {
+    const el = this.inputEl;
+    const block = `[[${memo.file.replace(/\.md$/, "")}|↗]] `;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    replaceTextareaRange(el, start, end, block);
+    const pos = start + block.length;
+    el.focus();
+    el.setSelectionRange(pos, pos);
+    if (!this.editingMemo) this.saveDraft(el.value);
+    this.autoResizeInput();
+    this.syncInputCardContentState();
+    new Notice(t("notice.quoted"));
+  }
+
+  /** 外部入口（库内摘录命令）把一段内容塞进输入框，行为与引用来源一致。 */
+  public prefillInput(text: string): void {
+    void this.app.workspace.revealLeaf(this.leaf);
+    if (this.editingMemo) this.exitEditMode();
+    if (this.isFabMode() && !this.contentEl.hasClass("is-fab-expanded")) {
+      this.expandFabInput();
+    }
+
+    const block = text.replace(/\s+$/, "");
+    if (!block) return;
+    if (this.inputEl.value.trim()) {
+      const trimmed = this.inputEl.value.replace(/\s+$/, "");
+      setTextareaValue(this.inputEl, `${trimmed}\n\n${block}`);
+    } else {
+      setTextareaValue(this.inputEl, block);
+    }
+    this.inputEl.focus();
+    const pos = this.inputEl.value.length;
+    this.inputEl.setSelectionRange(pos, pos);
+    this.autoResizeInput();
+    if (!this.editingMemo) this.saveDraft(this.inputEl.value);
+    this.syncInputCardContentState();
+    this.writingEcho?.schedule();
   }
 
   /**

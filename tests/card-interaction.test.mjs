@@ -62,6 +62,29 @@ test("mobile leaves long-press and double-tap selection to the system", () => {
   }
 });
 
+test("batch mode never enters edit mode on double-click", () => {
+  const module = {exports: {}};
+  vm.runInNewContext(bundle.outputFiles[0].text, {
+    module, exports: module.exports,
+    require: () => obsidianStub({ItemView: class {}, Platform: {isMobile: false}}),
+  });
+  const listeners = new Map();
+  let edits = 0;
+  const memo = {file: "Mote/2026/2026-01-01 10.00.md"};
+  const stop = new Error("stop");
+  const card = {
+    dataset: {},
+    addEventListener(name, callback) { listeners.set(name, callback); },
+    createDiv() { throw stop; },
+  };
+  assert.throws(() => module.exports.MemoriaView.prototype.renderMemoCard.call(
+    {settings: {}, batchMode: true, enterEditMode() { edits++; }},
+    {createDiv: () => card}, memo
+  ), error => error === stop);
+  listeners.get("dblclick")({target: {closest: () => null}});
+  assert.equal(edits, 0);
+});
+
 for (const [density, limit, height, threshold] of [
   ["compact", 8, 180, 96], // Clipped in compact mode, below the cozy threshold.
   ["compact", 0, 180, 96], // Compact previews still need a way to expand.
@@ -175,9 +198,30 @@ test("quoting memo or insight inserts a compact full-path link and preserves the
     module.exports.MemoriaView.prototype.quoteSource.call({
       inputEl: input,
       app: {workspace: {revealLeaf() { revealed = true; }}},
+      isFabMode: () => false,
+      contentEl: {hasClass: () => false},
       autoResizeInput() {}, syncInputCardContentState() {},
     }, file);
     assert.equal(input.value, `Draft text\n\n[[${file.slice(0, -3)}|↗]]\n\n`);
     assert.equal(revealed, true);
   }
+});
+
+test("quoting a source on a phone re-expands the collapsed FAB input", () => {
+  const module = {exports: {}};
+  vm.runInNewContext(bundle.outputFiles[0].text, {
+    module, exports: module.exports, Event,
+    require: () => obsidianStub({ItemView: class {}}),
+  });
+  const input = {value: "", focus() {}, setSelectionRange() {}, dispatchEvent() {}};
+  let expanded = 0;
+  module.exports.MemoriaView.prototype.quoteSource.call({
+    inputEl: input,
+    app: {workspace: {revealLeaf() {}}},
+    isFabMode: () => true,
+    contentEl: {hasClass: () => false},
+    expandFabInput() { expanded++; },
+    autoResizeInput() {}, syncInputCardContentState() {},
+  }, "Mote/2026/2026-11-06 10.00.md");
+  assert.equal(expanded, 1);
 });

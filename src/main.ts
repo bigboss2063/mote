@@ -8,7 +8,10 @@ import {
   WorkspaceLeaf,
   Notice,
 } from "obsidian";
+import type { Editor, MarkdownFileInfo, MarkdownView } from "obsidian";
 import {
+  cloneDailyReviewConfig,
+  defaultTemplatesForLocale,
   DEFAULT_SETTINGS,
   MemoriaSettings,
   VIEW_TYPE_MEMORIA,
@@ -25,14 +28,17 @@ import { InsightView } from "./ai/insight-view";
 import { RelatedService } from "./ai/related-service";
 import { openInsightPage } from "./ai/insight-open";
 import { DEFAULT_SCOPE_FILTER, describeScopeFilter } from "./ai/scope";
-import { initLocale, t } from "./i18n";
+import { initLocale, getCurrentLocale, t } from "./i18n";
 import { createMainLeaf, openMemoriaView } from "./workspace";
+import { buildVaultExcerpt, findNearestHeading } from "./capture-enhance";
 
 export default class MemoriaPlugin extends Plugin {
   settings!: MemoriaSettings;
   store!: MemoStore;
   related!: RelatedService;
   private unloaded = false;
+  /** data.json 里没有 templates 字段：locale 初始化之后要补一份本地化默认模板。 */
+  private templatesMissing = false;
 
   async onload(): Promise<void> {
     this.unloaded = false;
@@ -40,6 +46,12 @@ export default class MemoriaPlugin extends Plugin {
 
     // v2.0.0: 初始化多语言（根据 settings.language）
     initLocale(this.settings.language);
+    // 老用户没有 templates 字段：等 locale 解析完再补默认模板，
+    // 这样英文 Obsidian 拿到的也是英文模板。
+    if (this.templatesMissing) {
+      this.settings.templates = defaultTemplatesForLocale(getCurrentLocale());
+      this.templatesMissing = false;
+    }
 
     this.store = new MemoStore(this.app, this.settings);
     this.related = new RelatedService(
@@ -114,6 +126,54 @@ export default class MemoriaPlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: "open-memoria-daily-review",
+      name: t("command.openDailyReview"),
+      callback: () => {
+        void this.openDailyReview();
+      },
+    });
+
+    this.addCommand({
+      id: "open-memoria-tag-manage",
+      name: t("command.openTagManage"),
+      callback: () => {
+        void (async () => {
+          const leaf = await this.activateView();
+          if (leaf.view instanceof MemoriaView) {
+            leaf.view.openTagManage();
+          }
+        })().catch((err: unknown) => {
+          console.error("[Mote] Failed to open tag manager:", err);
+        });
+      },
+    });
+
+    this.addCommand({
+      id: "memoria-excerpt-selection",
+      name: t("command.excerptToMote"),
+      editorCallback: (editor, ctx) => {
+        this.excerptSelection(editor, ctx);
+      },
+    });
+
+    // tests/startup.test.mjs 的 workspace mock 没有 .on，这里必须先探测再注册。
+    if (typeof this.app.workspace.on === "function") {
+      this.registerEvent(
+        this.app.workspace.on("editor-menu", (menu, editor, ctx) => {
+          // 没选中任何文本时，右键菜单里放一个点了没反应的"摘录"项只会误导用户。
+          if (!editor.getSelection().trim()) return;
+          menu.addItem((item) => {
+            item
+              .setTitle(t("command.excerptToMote"))
+              .setIcon("quote")
+              .onClick(() => {
+                this.excerptSelection(editor, ctx);
+              });
+          });
+        })
+      );
+    }
     // iOS Shortcuts / external apps:
     //   obsidian://memoria-capture?vault=<vault>&content=<encoded text>
     // Obsidian decodes query values before invoking the handler.
@@ -188,10 +248,27 @@ export default class MemoriaPlugin extends Plugin {
         ? (loaded as Partial<MemoriaSettings>)
         : {};
     this.settings = { ...DEFAULT_SETTINGS, ...persisted };
+    // 逐字段校正：畸形 data.json 也不能把 DEFAULT_DAILY_REVIEW 的常量数组就地改坏。
+    this.settings.dailyReview = cloneDailyReviewConfig(persisted.dailyReview);
     if (!["main", "left", "right"].includes(this.settings.openLocation)) {
       this.settings.openLocation = "main";
     }
     this.settings.sidebarCollapsed = this.settings.sidebarCollapsed === true;
+    // 复制一份，别让保存的设置和默认模板共享同一个数组/对象引用。
+    this.templatesMissing = !Array.isArray(persisted.templates);
+    if (this.templatesMissing) {
+      this.settings.templates = defaultTemplatesForLocale("zh-CN");
+    }
+    if (!Array.isArray(persisted.savedFilters)) {
+      this.settings.savedFilters = [];
+    }
+    if (!Array.isArray(persisted.pinnedTags)) {
+      this.settings.pinnedTags = [];
+    }
+    this.settings.enableWritingEcho = this.settings.enableWritingEcho ?? true;
+    this.settings.enableWritingEchoSemantic =
+      this.settings.enableWritingEchoSemantic ?? true;
+    this.settings.autoFetchUrlTitle = this.settings.autoFetchUrlTitle ?? true;
   }
 
   async saveSettings(): Promise<void> {
@@ -205,8 +282,8 @@ export default class MemoriaPlugin extends Plugin {
     return `obsidian://memoria-capture?vault=${vault}&content=`;
   }
 
-  async activateView(): Promise<void> {
-    await openMemoriaView(this.app, this.settings);
+  async activateView(): Promise<WorkspaceLeaf> {
+    return openMemoriaView(this.app, this.settings);
   }
 
   private async activateCaptureView(): Promise<void> {
@@ -214,6 +291,37 @@ export default class MemoriaPlugin extends Plugin {
     if (leaf.view instanceof MemoriaView) {
       leaf.view.openCaptureInput();
     }
+  }
+
+  private async openDailyReview(): Promise<void> {
+    const leaf = await this.activateView();
+    if (leaf.view instanceof MemoriaView) {
+      leaf.view.openDailyReview();
+    }
+  }
+
+  /** 把编辑器里选中的文本变成引用块 + 来源双链，塞进 Mote 输入框。 */
+  private excerptSelection(
+    editor: Editor,
+    ctx: MarkdownView | MarkdownFileInfo
+  ): void {
+    const selection = editor.getSelection();
+    if (!selection.trim()) {
+      new Notice(t("capture.emptySelection"));
+      return;
+    }
+    const lines = editor.getValue().split("\n");
+    const heading = findNearestHeading(lines, editor.getCursor("from").line);
+    const excerpt = buildVaultExcerpt(selection, ctx.file?.path ?? "", heading);
+    void openMemoriaView(this.app, this.settings)
+      .then((leaf) => {
+        if (leaf.view instanceof MemoriaView) {
+          leaf.view.prefillInput(excerpt);
+        }
+      })
+      .catch((err: unknown) => {
+        console.error("[Mote] Failed to open Mote for excerpt:", err);
+      });
   }
 
   async activateStatsView(): Promise<void> {
