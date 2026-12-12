@@ -33,6 +33,125 @@ export interface MemoTarget {
   file: string;
 }
 
+/** 沉浸式每日回顾：每天抽一批旧笔记，逐条翻看。 */
+export interface DailyReviewConfig {
+  /** 侧栏是否显示每日回顾入口 */
+  enabled: boolean;
+  /** 每批抽几条 */
+  count: number;
+  /** 至少多少天以前的笔记才进入候选池 */
+  minAgeDays: number;
+  /** 只回顾这些标签（空 = 不限制），支持 `父` 匹配 `父/子` */
+  includeTags: string[];
+  /** 排除这些标签（空 = 不排除），同样支持 `父` 匹配 `父/子` */
+  excludeTags: string[];
+  /** 用户点「不再回顾」后忽略的笔记文件路径 */
+  archivedFiles: string[];
+}
+
+export const DEFAULT_DAILY_REVIEW: DailyReviewConfig = {
+  enabled: true,
+  count: 5,
+  minAgeDays: 14,
+  includeTags: [],
+  excludeTags: [],
+  archivedFiles: [],
+};
+
+/** 数组永远新建，保证 DEFAULT_DAILY_REVIEW 的常量数组不会被调用方就地改写。 */
+export function cloneDailyReviewConfig(
+  raw?: Partial<DailyReviewConfig> | null,
+): DailyReviewConfig {
+  const src: Partial<DailyReviewConfig> =
+    raw && typeof raw === "object" ? raw : {};
+  const pickNumber = (value: unknown, fallback: number, min: number): number =>
+    typeof value === "number" && Number.isFinite(value)
+      ? Math.max(min, value)
+      : fallback;
+  const pickTags = (value: unknown, fallback: string[]): string[] =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : [...fallback];
+  return {
+    enabled:
+      typeof src.enabled === "boolean"
+        ? src.enabled
+        : DEFAULT_DAILY_REVIEW.enabled,
+    count: pickNumber(src.count, DEFAULT_DAILY_REVIEW.count, 1),
+    minAgeDays: pickNumber(src.minAgeDays, DEFAULT_DAILY_REVIEW.minAgeDays, 0),
+    includeTags: pickTags(src.includeTags, DEFAULT_DAILY_REVIEW.includeTags),
+    excludeTags: pickTags(src.excludeTags, DEFAULT_DAILY_REVIEW.excludeTags),
+    archivedFiles: pickTags(src.archivedFiles, DEFAULT_DAILY_REVIEW.archivedFiles),
+  };
+}
+
+/** 输入框「插入模板」里的一条模板。body 里的占位符在插入时展开成纯 Markdown。 */
+export interface MemoTemplate {
+  id: string;
+  name: string;
+  body: string;
+}
+
+export const DEFAULT_TEMPLATES: MemoTemplate[] = [
+  {
+    id: "reading",
+    name: "读书摘录",
+    body: "> {{cursor}}\n\n——《》 #阅读",
+  },
+  {
+    id: "daily-reflect",
+    name: "复盘三问",
+    body: "**{{date}} {{weekday}} 复盘**\n- 今天最重要的一件事：{{cursor}}\n- 收获与卡点：\n- 明天第一步： #复盘",
+  },
+  {
+    id: "spark",
+    name: "灵感速记",
+    body: "💡 {{cursor}}\n\n背景：\n#灵感",
+  },
+];
+
+export const DEFAULT_TEMPLATES_EN: MemoTemplate[] = [
+  {
+    id: "reading",
+    name: "Reading note",
+    body: "> {{cursor}}\n\n— Title #reading",
+  },
+  {
+    id: "daily-reflect",
+    name: "Daily reflection",
+    body: "**{{date}} {{weekday}} reflection**\n- Most important thing today: {{cursor}}\n- Wins and blockers:\n- First step tomorrow: #reflection",
+  },
+  {
+    id: "spark",
+    name: "Quick thought",
+    body: "💡 {{cursor}}\n\nContext:\n#spark",
+  },
+];
+
+/** 按界面语言返回一份全新的默认模板，避免调用方改动共享常量。 */
+export function defaultTemplatesForLocale(
+  locale: "zh-CN" | "en-US",
+): MemoTemplate[] {
+  const source = locale === "en-US" ? DEFAULT_TEMPLATES_EN : DEFAULT_TEMPLATES;
+  return source.map((tpl) => ({ ...tpl }));
+}
+
+/** 用户保存的一条筛选：预设视图 + 搜索查询的组合。 */
+export interface SavedFilter {
+  id: string;
+  name: string;
+  query: string;
+  preset?:
+    | "all"
+    | "today"
+    | "week"
+    | "starred"
+    | "pinned"
+    | "todo"
+    | "no-tag"
+    | "with-image"
+    | "with-link";
+}
 export interface MemoriaSettings {
   /** memo 文件存放的目录（相对 vault 根） */
   folder: string;
@@ -68,6 +187,10 @@ export interface MemoriaSettings {
   enableVimKeys: boolean;
   /** v2.0.0: 启用智能回顾（替代现有的"随机 5 条"为智能挑选） */
   enableSmartReview: boolean;
+  /** 写作时在输入框下方浮现强相关的历史笔记（全程本地计算）。 */
+  enableWritingEcho: boolean;
+  /** 写作回响是否允许使用语义嵌入（需已配置嵌入模型并开启 AI 授权）。 */
+  enableWritingEchoSemantic?: boolean;
   /** v2.0.0: UI 语言。"auto" 会跟随 Obsidian 的 moment locale；否则强制指定 */
   language: "auto" | "zh-CN" | "en-US";
   /** v2.0.16: 发送快捷键模式。
@@ -110,6 +233,16 @@ export interface MemoriaSettings {
   aiEmbeddingModel: string;
   /** 用户已确认：生成时会选中笔记正文发送到上面配置的服务。 */
   aiConsent: boolean;
+  /** 沉浸式每日回顾的抽卡规则与忽略名单。 */
+  dailyReview: DailyReviewConfig;
+  /** 输入框「插入模板」按钮可选的模板列表。 */
+  templates: MemoTemplate[];
+  /** 粘贴单个裸链接时，是否异步抓取网页标题并转成 [title](url)。 */
+  autoFetchUrlTitle: boolean;
+  /** 保存的筛选（预设视图 + 查询），在侧栏一键复用。 */
+  savedFilters: SavedFilter[];
+  /** 侧栏顶部的常用标签。 */
+  pinnedTags: string[];
 }
 
 /** v2.1.0: 宠物存档数据（保存在 data.json 里） */
@@ -139,6 +272,8 @@ export const DEFAULT_SETTINGS: MemoriaSettings = {
   contentWidth: "balanced",
   enableVimKeys: false,
   enableSmartReview: true,
+  enableWritingEcho: true,
+  enableWritingEchoSemantic: true,
   language: "auto",
   sendHotkey: "ctrl-enter",
   defaultOverviewMode: "heatmap",
@@ -155,6 +290,11 @@ export const DEFAULT_SETTINGS: MemoriaSettings = {
   aiEmbeddingApiKey: "",
   aiEmbeddingModel: "",
   aiConsent: false,
+  dailyReview: cloneDailyReviewConfig(),
+  templates: DEFAULT_TEMPLATES,
+  autoFetchUrlTitle: true,
+  savedFilters: [],
+  pinnedTags: [],
 };
 
 export const VIEW_TYPE_MEMORIA = "memoria-view";

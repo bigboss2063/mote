@@ -18,7 +18,8 @@ import { t } from "./i18n";
 export class MemoStore {
   private memos: Memo[] = [];
   private listeners: Array<() => void> = [];
-  private loading = false;
+  private loadingPromise: Promise<void> | null = null;
+  private loaded = false;
   private version = 0;
   /** 同一文件集中触发多次变更时，合并成最多「正在跑 + 一次待跑」。 */
   private reloadLocks = new Map<string, { running: boolean; pending: boolean }>();
@@ -27,6 +28,11 @@ export class MemoStore {
 
   getVersion(): number {
     return this.version;
+  }
+
+  /** 是否已经完成过至少一次全量扫描。 */
+  isLoaded(): boolean {
+    return this.loaded;
   }
 
   /** 订阅数据变更 */
@@ -50,23 +56,26 @@ export class MemoStore {
     return this.memos;
   }
 
-  /** 扫描 folder 下的所有 memo 文件，重建列表（并行读取）。 */
+  /** 扫描 folder 下的所有 memo 文件，重建列表（并行读取）。并发调用共享同一次扫描。 */
   async reloadAll(): Promise<void> {
-    if (this.loading) return;
-    this.loading = true;
-    try {
-      const files = this.collectFiles();
-      const parsed = await Promise.all(
-        files.map(async (f) => parseMemoFile(f.path, await this.app.vault.read(f)))
-      );
-      const result = parsed.filter((memo): memo is Memo => memo !== null);
-      this.sortMemos(result);
-      this.memos = result;
-      this.version++;
-      this.emit();
-    } finally {
-      this.loading = false;
-    }
+    if (this.loadingPromise) return this.loadingPromise;
+    this.loadingPromise = (async () => {
+      try {
+        const files = this.collectFiles();
+        const parsed = await Promise.all(
+          files.map(async (f) => parseMemoFile(f.path, await this.app.vault.read(f)))
+        );
+        const result = parsed.filter((memo): memo is Memo => memo !== null);
+        this.sortMemos(result);
+        this.memos = result;
+        this.version++;
+        this.loaded = true;
+        this.emit();
+      } finally {
+        this.loadingPromise = null;
+      }
+    })();
+    return this.loadingPromise;
   }
 
   /** 文件内容变化时重载单个文件 */
@@ -135,8 +144,16 @@ export class MemoStore {
     return memoFileInfo(file.path) !== null;
   }
 
-  /** 创建一条新 memo。同一分钟已有文件时追加 .01 / .02 序号。 */
-  async addMemo(content: string, when: Date = new Date()): Promise<void> {
+  /**
+   * 创建一条新 memo。同一分钟已有文件时追加 .01 / .02 序号。
+   * 返回新建文件的路径；正文为空时不建文件。
+   *
+   * 第二个重载保留 `Promise<void>`：daily-review.ts 的 DailyReviewStore 接口仍按
+   * `Promise<void>` 声明 addMemo，没有它 MemoStore 就无法赋给那个接口。
+   */
+  addMemo(content: string, when?: Date): Promise<string | void>;
+  addMemo(content: string, when?: Date): Promise<void>;
+  async addMemo(content: string, when: Date = new Date()): Promise<string | void> {
     const body = normalizeMemoBody(content);
     if (!body) return;
 
@@ -152,6 +169,7 @@ export class MemoStore {
     }
     const file = await this.app.vault.create(path, `${body}\n`);
     await this.reloadFile(file);
+    return file.path;
   }
 
   /** 直接改写这条 memo 的文件内容。 */

@@ -9,7 +9,7 @@ const bundle = await build({
 });
 const module = {exports: {}};
 vm.runInNewContext(bundle.outputFiles[0].text, {module, exports: module.exports});
-const {extractTags, parseMemoFile, stripMemoTags} = module.exports;
+const {extractTags, findTags, parseMemoFile, stripMemoTags} = module.exports;
 const url = "https://mp.weixin.qq.com/s/example999#rd";
 const cases = [
   ["WeChat plain link", url, []],
@@ -52,4 +52,46 @@ test("reserved-tag removal never modifies a link destination", () => {
   const link = `[fish](https://example.com/#${tag})`;
   const result = stripMemoTags(`${link} #${tag} #ordinary`, new Set([tag]));
   assert.equal(result.text, link + " #ordinary");
+});
+
+test("frontmatter, fenced code and inline code are never scanned for tags", () => {
+  const frontmatter = "---\ntags: [#work]\n---\n#real";
+  assert.deepEqual([...extractTags(frontmatter)], ["real"]);
+
+  const backtickFence = "```js\n#work\n```\n#real";
+  assert.deepEqual([...extractTags(backtickFence)], ["real"]);
+
+  const tildeFence = "~~~\n#work\n~~~\n#real";
+  assert.deepEqual([...extractTags(tildeFence)], ["real"]);
+
+  const unclosed = "```\n#work\n#real";
+  assert.deepEqual([...extractTags(unclosed)], []);
+
+  const inline = "`#work` #real";
+  assert.deepEqual([...extractTags(inline)], ["real"]);
+
+  const inlineTwoBackticks = "``#work`` #real";
+  assert.deepEqual([...extractTags(inlineTwoBackticks)], ["real"]);
+});
+
+test("masking keeps offsets exact, so stripping still hits the real tags", () => {
+  const text = "```\n#work\n```\n#work #real";
+  const matches = findTags(text);
+  assert.deepEqual([...matches.map(m => m.tag)], ["work", "real"]);
+  assert.equal(text.slice(matches[0].start, matches[0].end), "#work");
+  assert.equal(text.slice(matches[1].start, matches[1].end), "#real");
+  assert.equal(stripMemoTags(text).text, "```\n#work\n```\n");
+});
+
+test("tag boundaries reject mid-word hashes, headings, pure digits and broken paths", () => {
+  assert.deepEqual([...extractTags("foo#work bar-baz#qux")], []);
+  assert.deepEqual([...extractTags("##heading #real")], ["real"]);
+  assert.deepEqual([...extractTags("#123 #2024-01 #real")], ["2024-01", "real"]);
+  assert.deepEqual([...extractTags("#work/ #a//b #real")], ["real"]);
+  assert.deepEqual([...extractTags("-#work #real")], ["real"]);
+});
+
+test("hyphenated and multi-segment tags are supported", () => {
+  assert.deepEqual([...extractTags("#my-tag #a/b-c #x/y/z")], ["my-tag", "a/b-c", "x/y/z"]);
+  assert.deepEqual([...extractTags("[#label](#section) #real")], ["label", "real"]);
 });

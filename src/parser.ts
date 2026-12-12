@@ -91,19 +91,87 @@ export function parseLocalDateTime(date: string, time: string): Date {
   return new Date(y, mo - 1, d, h, mi, 0, 0);
 }
 
-/** 抽取 #tag（支持中文、嵌套如 #父/子） */
-function findTags(text: string): Array<{ tag: string; start: number; end: number }> {
-  // Link fragments belong to their destination, not the memo's tags. Keep link
-  // labels and surrounding prose; never change the stored Markdown itself.
-  const tagText = text.replace(
-    /!?\[\[[^\]\n]+\]\]|\]\((?:\\.|[^\\()]|\([^()]*\))*\)|^[ \t]{0,3}\[[^\]\n]+\]:[^\n]*|\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]+/gim,
-    (link) => " ".repeat(link.length)
-  );
-  const re = /#([A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff/]*)/g;
+/** 合法的标签名：字母 / 数字 / 下划线 / 连字符 / 中文，多级用 `/` 分隔。 */
+export const TAG_NAME_RE =
+  /^[A-Za-z0-9_\-\u4e00-\u9fff]+(?:\/[A-Za-z0-9_\-\u4e00-\u9fff]+)*$/;
+
+/** `#` 左边是这些字符时它不是标签起点（`foo#work`、`foo-bar#baz`、`##heading`）。 */
+const TAG_LEFT_BLOCK_RE = /[A-Za-z0-9_\-\u4e00-\u9fff#]/;
+
+/**
+ * 用等长空格屏蔽所有"不是标签"的区域（换行保留），保证偏移量与原文逐字节一致。
+ * 顺序：frontmatter → 多行代码围栏 → 行内代码 → 链接 / URL。
+ */
+function maskNonTagRegions(text: string): string {
+  const chars = text.split("");
+  const blank = (from: number, to: number) => {
+    const end = Math.min(to, chars.length);
+    for (let i = Math.max(0, from); i < end; i++) {
+      if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
+    }
+  };
+
+  // 1) 文件开头的 YAML frontmatter（只在 index 0 生效）。
+  const frontmatter = text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
+  if (frontmatter) blank(0, frontmatter[0].length);
+
+  // 2) 多行代码围栏：行首 ``` / ~~~ 起，闭合行需要同一个字符且长度不短于开围栏。
+  let current = chars.join("");
+  const fenceOpen = /^([ \t]{0,3})(`{3,}|~{3,})[^\n]*$/gm;
+  let fence: RegExpExecArray | null;
+  while ((fence = fenceOpen.exec(current)) !== null) {
+    const mark = fence[2][0];
+    const length = fence[2].length;
+    const afterOpen = fence.index + fence[0].length;
+    const fenceClose = new RegExp(
+      `^[ \\t]{0,3}${mark}{${length},}[ \\t]*$`,
+      "gm"
+    );
+    fenceClose.lastIndex = afterOpen;
+    const closed = fenceClose.exec(current);
+    const blockEnd = closed
+      ? closed.index + closed[0].length
+      : current.length;
+    blank(fence.index, blockEnd);
+    fenceOpen.lastIndex = blockEnd;
+  }
+
+  // 3) 行内代码：反引号数量必须相等，且不跨行。
+  current = chars.join("");
+  const inlineCode = /(`+)([^\n]*?)\1/g;
+  let code: RegExpExecArray | null;
+  while ((code = inlineCode.exec(current)) !== null) {
+    blank(code.index, code.index + code[0].length);
+  }
+
+  // 4) 链接目标 / 引用定义 / 裸 URL —— 它们的 `#fragment` 属于目标而不是标签。
+  current = chars.join("");
+  const linkRe =
+    /!?\[\[[^\]\n]+\]\]|\]\((?:\\.|[^\\()]|\([^()]*\))*\)|^[ \t]{0,3}\[[^\]\n]+\]:[^\n]*|\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]+/gim;
+  let link: RegExpExecArray | null;
+  while ((link = linkRe.exec(current)) !== null) {
+    blank(link.index, link.index + link[0].length);
+  }
+
+  return chars.join("");
+}
+
+/** 抽取 #tag（支持中文、连字符、嵌套如 #父/子） */
+export function findTags(text: string): Array<{ tag: string; start: number; end: number }> {
+  // 代码块 / 行内代码 / 链接目标里的 `#` 都不是标签，先整体屏蔽掉。
+  const tagText = maskNonTagRegions(text);
+  // 先把整段候选 token 吃下来再校验：直接用正则惰性回溯会在 `#work/` 上截出半截标签。
+  const re = /#([A-Za-z0-9_\-\u4e00-\u9fff/]*)/g;
   const matches: Array<{ tag: string; start: number; end: number }> = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(tagText)) !== null) {
-    matches.push({ tag: m[1], start: m.index, end: re.lastIndex });
+    const start = m.index;
+    if (start > 0 && TAG_LEFT_BLOCK_RE.test(tagText[start - 1])) continue;
+    const tag = m[1];
+    // `#work/`、`#a//b`、`#` 本身都不合法；纯数字（`#123`）是编号不是标签。
+    if (!TAG_NAME_RE.test(tag)) continue;
+    if (/^\d+$/.test(tag)) continue;
+    matches.push({ tag, start, end: start + m[0].length });
   }
   return matches;
 }
