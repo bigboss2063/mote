@@ -345,3 +345,175 @@ test("SemanticIndex.syncForSeed prioritizes seed into Batch 1 and respects budge
   releaseSlowBatch?.();
   await new Promise((resolve) => setTimeout(resolve, 10));
 });
+
+test("SemanticIndex.vectors() returns undefined once the configured model no longer matches", async () => {
+  const raw = embedding.encodeCache(
+    "text-embedding-3-small",
+    new Map([["Mote/a.md", {hash: "h", vec: Float32Array.from([1, 0])}]])
+  );
+  let model = "text-embedding-3-small";
+  const idx = new embedding.SemanticIndex({
+    config: () => ({baseUrl: "https://api.example.com/v1", apiKey: "sk", model}),
+    load: async () => raw,
+    save: async () => {},
+  });
+  await idx.ensureLoaded();
+  assert.equal(idx.vectors()?.size, 1);
+
+  model = "text-embedding-3-large";
+  assert.equal(idx.vectors(), undefined, "旧模型的向量不能拿去和新模型比");
+});
+
+test("fetchEmbeddings reorders a shuffled response by item.index", async () => {
+  const mocked = await load("src/ai/embedding.ts", {
+    requestUrl: async () => ({
+      status: 200,
+      text: JSON.stringify({
+        data: [
+          {index: 2, embedding: [3, 0]},
+          {index: 0, embedding: [1, 0]},
+          {index: 1, embedding: [2, 0]},
+        ],
+      }),
+    }),
+  });
+  const vectors = await mocked.fetchEmbeddings(
+    {baseUrl: "https://api.example.com/v1", apiKey: "", model: "m"},
+    ["a", "b", "c"]
+  );
+  assert.deepEqual([...vectors.map((vec) => [...vec])], [[1, 0], [2, 0], [3, 0]]);
+});
+
+test("fetchEmbeddings keeps positional order when the response carries no index", async () => {
+  const mocked = await load("src/ai/embedding.ts", {
+    requestUrl: async () => ({
+      status: 200,
+      text: JSON.stringify({data: [{embedding: [1, 0]}, {embedding: [2, 0]}]}),
+    }),
+  });
+  const vectors = await mocked.fetchEmbeddings(
+    {baseUrl: "https://api.example.com/v1", apiKey: "", model: "m"},
+    ["a", "b"]
+  );
+  assert.deepEqual([...vectors.map((vec) => [...vec])], [[1, 0], [2, 0]]);
+});
+
+test("embedQuery caches the draft vector and dedupes concurrent requests", async () => {
+  let calls = 0;
+  const mocked = await load("src/ai/embedding.ts", {
+    requestUrl: async () => {
+      calls++;
+      return {status: 200, text: JSON.stringify({data: [{index: 0, embedding: [0.5, 0.5]}]})};
+    },
+  });
+  const raw = mocked.encodeCache(
+    "m",
+    new Map([["Mote/a.md", {hash: "h", vec: Float32Array.from([1, 0])}]])
+  );
+  const idx = new mocked.SemanticIndex({
+    config: () => ({baseUrl: "https://api.example.com/v1", apiKey: "sk", model: "m"}),
+    load: async () => raw,
+    save: async () => {},
+  });
+
+  const first = await idx.embedQuery("草稿正文甲");
+  const second = await idx.embedQuery("草稿正文甲");
+  assert.equal(calls, 1, "同一段草稿只该打一次接口");
+  assert.equal(second, first);
+  assert.deepEqual([...first], [0.5, 0.5]);
+
+  const [concurrentA, concurrentB] = await Promise.all([
+    idx.embedQuery("草稿正文乙"),
+    idx.embedQuery("草稿正文乙"),
+  ]);
+  assert.equal(calls, 2, "并发请求合并成一次");
+  assert.equal(concurrentA, concurrentB);
+
+  // 库内还没有当前模型的向量时，连请求都不该发。
+  const empty = new mocked.SemanticIndex({
+    config: () => ({baseUrl: "https://api.example.com/v1", apiKey: "sk", model: "m"}),
+    load: async () => null,
+    save: async () => {},
+  });
+  assert.equal(await empty.embedQuery("草稿正文甲"), null);
+  assert.equal(calls, 2);
+});
+
+test("embedQuery backs off independently of sync and resets when the config changes", async () => {
+  let calls = 0;
+  let failing = true;
+  const mocked = await load("src/ai/embedding.ts", {
+    requestUrl: async (req) => {
+      calls++;
+      if (failing) {
+        return {status: 500, text: JSON.stringify({error: {message: "boom"}})};
+      }
+      const body = JSON.parse(req.body);
+      return {
+        status: 200,
+        text: JSON.stringify({
+          data: body.input.map((_, index) => ({index, embedding: [1, index]})),
+        }),
+      };
+    },
+  });
+  const raw = mocked.encodeCache(
+    "m",
+    new Map([["Mote/a.md", {hash: "h", vec: Float32Array.from([1, 0])}]])
+  );
+  let baseUrl = "https://api.example.com/v1";
+  const idx = new mocked.SemanticIndex({
+    config: () => ({baseUrl, apiKey: "sk", model: "m"}),
+    load: async () => raw,
+    save: async () => {},
+  });
+
+  assert.equal(await idx.embedQuery("草稿正文甲"), null);
+  assert.equal(calls, 1);
+  assert.equal(await idx.embedQuery("草稿正文乙"), null);
+  assert.equal(calls, 1, "查询退避期间不再打接口");
+
+  // 整库同步走自己的退避线，不能被草稿查询的失败拦住。
+  failing = false;
+  await idx.sync([memo("Mote/a.md", "改过内容的笔记")]);
+  assert.equal(calls, 2);
+
+  // 同步成功也救不了查询退避：配置没变之前草稿仍然不发请求。
+  assert.equal(await idx.embedQuery("草稿正文乙"), null);
+  assert.equal(calls, 2);
+
+  baseUrl = "https://other.example.com/v1";
+  const vec = await idx.embedQuery("草稿正文乙");
+  assert.ok(vec, "换了配置就要清掉旧的查询退避");
+  assert.equal(calls, 3);
+});
+
+test("resolveDraftLinks maps unsaved [[wikilinks]] back to memo files", async () => {
+  const service = await load("src/ai/related-service.ts");
+  const memos = [
+    memo("Mote/2026/target.md", "内容甲"),
+    memo("Mote/2026/edited.md", "内容乙"),
+  ];
+  const store = {getAll: () => memos, getVersion: () => 0};
+  const app = {
+    metadataCache: {
+      getFirstLinkpathDest: (link) =>
+        link === "target" ? {path: "Mote/2026/target.md"} : null,
+    },
+    vault: {adapter: {read: async () => null, write: async () => {}}},
+  };
+  const svc = new service.RelatedService(app, store, {}, () => "plugins/mote");
+
+  const links = svc.resolveDraftLinks(
+    "看看 [[target|别名]]，还有 [[Mote/2026/edited.md#小节]] 和 ![[图片.png]]",
+    "__mote_draft__",
+    "Mote/2026/edited.md"
+  );
+  assert.deepEqual([...links.get("__mote_draft__")], ["Mote/2026/target.md"]);
+
+  // 没有 metadataCache 时退回路径/文件名匹配。
+  const bare = new service.RelatedService({vault: {adapter: {}}}, store, {}, () => "plugins/mote");
+  const fallback = bare.resolveDraftLinks("[[Mote/2026/target.md]]", "__mote_draft__");
+  assert.deepEqual([...fallback.get("__mote_draft__")], ["Mote/2026/target.md"]);
+  assert.equal(bare.resolveDraftLinks("没有任何链接", "__mote_draft__").size, 0);
+});

@@ -38,7 +38,7 @@ const STOPWORDS = new Set([
   "真的", "确实", "感觉",
 ]);
 
-export type RelatedMode = "card" | "insight";
+export type RelatedMode = "card" | "insight" | "echo";
 export type LinkDirection = "out" | "in" | "both";
 
 export interface RelatedReasons {
@@ -81,6 +81,8 @@ export interface FindRelatedOptions {
   mode?: RelatedMode;
   limit?: number;
   vectors?: Map<string, Float32Array>;
+  /** 种子自己的向量：草稿这类"库里没有的种子"用它走语义路。 */
+  seedVector?: Float32Array;
   /** file -> 它引用的 memo 文件集合 */
   links?: Map<string, Set<string>>;
   maxPerDate?: number;
@@ -319,7 +321,7 @@ export function findRelated(
     options.maxPerTopTag ?? (mode === "insight" ? Math.max(3, Math.floor(limit * 0.4)) : 2);
 
   const seedEntry = index.byFile.get(seed.file) ?? buildEntry(seed);
-  const seedVec = options.vectors?.get(seed.file);
+  const seedVec = options.seedVector ?? options.vectors?.get(seed.file);
   const queryTerms = [...seedEntry.tf.keys()]
     .filter((term) => (index.idf.get(term) ?? 0) > 0)
     .sort((a, b) => (index.idf.get(b) ?? 0) - (index.idf.get(a) ?? 0))
@@ -360,6 +362,12 @@ export function findRelated(
           (lex.matchedTerms === 1 &&
             lex.minMatchedDf / total <= 0.05 &&
             lex.matchedIdf >= 3.0);
+      } else if (mode === "echo") {
+        // 草稿只有一句话：单个中文 bigram 命中多半是噪声，要求更稀缺/更具体的证据。
+        lexicalPassed =
+          (lex.matchedTerms >= 2 && (lex.matchedIdf >= 2.6 || lexicalNorm >= 0.08)) ||
+          (lex.matchedTerms >= 3 && termCoverage >= 0.35) ||
+          (lex.matchedTerms === 1 && lex.minMatchedDf / total <= 0.03 && lex.matchedIdf >= 3.2);
       } else {
         lexicalPassed =
           (lex.matchedTerms >= 2 && (lex.matchedIdf >= 2.2 || lexicalNorm >= 0.04)) ||
