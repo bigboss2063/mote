@@ -7,23 +7,8 @@ import type { App } from "obsidian";
 import type { Memo } from "./types";
 import { t } from "./i18n";
 import { TagSuggest } from "./tag-suggest";
-import { formatExcerptLinks } from "./backlinks";
-import { cleanMemoText } from "./ai/retrieve";
-
-export interface ThreadNode {
-  memo: Memo;
-  outgoing: string[];
-  incoming: string[];
-}
-
-export interface ThreadChain {
-  nodes: ThreadNode[];
-  seedIndex: number;
-  /** 连通分量里一共有多少条笔记（安全上限 500）。 */
-  totalReachable: number;
-  /** nodes 只是连通分量的一部分时为 true。 */
-  truncated: boolean;
-}
+import { formatExcerptLinks, type MemoLineage } from "./connections";
+import { cleanMemoText } from "./ai/text";
 
 export interface FollowUpDeps {
   app: App;
@@ -35,6 +20,8 @@ export interface FollowUpDeps {
   initialDraft?: string;
   onDraftChange?: (draft: string) => void;
   onStateChange?: (open: boolean) => void;
+  /** 给了就把草稿升级到主输入框（长追记不适合塞在卡片里）。 */
+  onEscalateToMain?: (draft: string) => void;
 }
 
 export interface ThreadTimelineDeps {
@@ -42,116 +29,11 @@ export interface ThreadTimelineDeps {
   onFollowUp: () => void;
 }
 
-/** 数连通分量大小时的安全上限，防止超大脉络把遍历拖成长任务。 */
-const REACHABLE_SAFETY_LIMIT = 500;
-
 /** 追记正文：`[[父笔记（去 .md）|↗]]` + 空行 + 回复。空回复返回空串。 */
 export function formatFollowUpBody(targetFile: string, replyText: string): string {
   const trimmed = replyText.trim();
   if (!trimmed) return "";
   return `[[${targetFile.replace(/\.md$/, "")}|↗]]\n\n${trimmed}`;
-}
-
-/**
- * 从 seed 出发沿双链做无向 BFS，取出它所在的连通分量。
- * 边只在 memo 之间建立：自环、指向/来自库内非 memo 文件的链接一律忽略。
- */
-export function buildThreadChain(
-  seed: Memo,
-  allMemos: Memo[],
-  resolvedLinks: Record<string, Record<string, number>> | null | undefined,
-  maxNodes = 40
-): ThreadChain {
-  const memoByFile = new Map<string, Memo>();
-  for (const memo of allMemos) memoByFile.set(memo.file, memo);
-  if (!memoByFile.has(seed.file)) memoByFile.set(seed.file, seed);
-
-  const outgoing = new Map<string, Set<string>>();
-  const incoming = new Map<string, Set<string>>();
-  const adjacency = new Map<string, Set<string>>();
-
-  const connect = (from: string, to: string): void => {
-    if (from === to) return;
-    if (!memoByFile.has(from) || !memoByFile.has(to)) return;
-    if (!outgoing.has(from)) outgoing.set(from, new Set());
-    if (!incoming.has(to)) incoming.set(to, new Set());
-    if (!adjacency.has(from)) adjacency.set(from, new Set());
-    if (!adjacency.has(to)) adjacency.set(to, new Set());
-    outgoing.get(from)!.add(to);
-    incoming.get(to)!.add(from);
-    adjacency.get(from)!.add(to);
-    adjacency.get(to)!.add(from);
-  };
-
-  if (resolvedLinks) {
-    for (const [source, targets] of Object.entries(resolvedLinks)) {
-      if (!targets) continue;
-      for (const target of Object.keys(targets)) connect(source, target);
-    }
-  }
-
-  const limit = Math.max(1, Math.floor(maxNodes));
-  const visited = new Set<string>([seed.file]);
-  const queue: string[] = [seed.file];
-  const collected: string[] = [];
-
-  // 邻居顺序固定（新的在前、同刻按文件名），截断时才不会每次渲染出不同的脉络。
-  const neighborOrder = (file: string): string[] => {
-    const neighbors = adjacency.get(file);
-    if (!neighbors) return [];
-    return [...neighbors].sort((a, b) => {
-      const delta =
-        (memoByFile.get(b)?.datetime.getTime() ?? 0) -
-        (memoByFile.get(a)?.datetime.getTime() ?? 0);
-      return delta !== 0 ? delta : a.localeCompare(b);
-    });
-  };
-
-  while (queue.length > 0 && collected.length < limit) {
-    const file = queue.shift()!;
-    collected.push(file);
-    for (const next of neighborOrder(file)) {
-      if (visited.has(next)) continue;
-      visited.add(next);
-      queue.push(next);
-    }
-  }
-
-  // 牌面之外还剩多少条：接着把队列排干（安全上限 500），给 UI 一个「还有更多」的提示。
-  let totalReachable = collected.length;
-  const rest = [...queue];
-  while (rest.length > 0 && totalReachable < REACHABLE_SAFETY_LIMIT) {
-    const file = rest.shift()!;
-    totalReachable++;
-    for (const next of neighborOrder(file)) {
-      if (visited.has(next)) continue;
-      visited.add(next);
-      rest.push(next);
-    }
-  }
-
-  const nodes: ThreadNode[] = collected.map((file) => ({
-    memo: memoByFile.get(file)!,
-    outgoing: [...(outgoing.get(file) ?? [])].sort((a, b) => a.localeCompare(b)),
-    incoming: [...(incoming.get(file) ?? [])].sort((a, b) => a.localeCompare(b)),
-  }));
-
-  nodes.sort((a, b) => {
-    const delta = a.memo.datetime.getTime() - b.memo.datetime.getTime();
-    if (delta !== 0) return delta;
-    // 同一分钟的第二条是 `... 10.00.01.md`，去掉扩展名再比才能保证先建的在前。
-    const an = a.memo.file.replace(/\.md$/i, "");
-    const bn = b.memo.file.replace(/\.md$/i, "");
-    return an.localeCompare(bn);
-  });
-
-  const seedIndex = nodes.findIndex((node) => node.memo.file === seed.file);
-  return {
-    nodes,
-    seedIndex,
-    totalReachable,
-    truncated: totalReachable > nodes.length,
-  };
 }
 
 // ================= 原地追记输入框 =================
@@ -189,10 +71,28 @@ function mountFollowUp(
   const drawer = card.querySelector(".memoria-connections-drawer");
   if (drawer) drawer.before(box);
 
-  box.createDiv({
-    cls: "memoria-inline-followup-head",
+  const head = box.createDiv({ cls: "memoria-inline-followup-head" });
+  head.createSpan({
+    cls: "memoria-inline-followup-title",
     text: t("thread.followupTitle"),
   });
+  const escalateBtn = deps.onEscalateToMain
+    ? head.createEl("button", {
+        cls: "memoria-inline-followup-escalate",
+        attr: {
+          type: "button",
+          "aria-label": t("thread.escalate"),
+          title: t("thread.escalate"),
+        },
+      })
+    : null;
+  if (escalateBtn) {
+    setIcon(
+      escalateBtn.createSpan({ cls: "memoria-inline-followup-escalate-icon" }),
+      "arrow-up-right"
+    );
+    escalateBtn.createSpan({ text: t("thread.escalate") });
+  }
 
   const textarea = box.createEl("textarea", {
     cls: "memoria-inline-followup-input",
@@ -288,6 +188,13 @@ function mountFollowUp(
     e.stopPropagation();
     close();
   });
+  escalateBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const draft = textarea.value;
+    close();
+    deps.onDraftChange?.("");
+    deps.onEscalateToMain?.(draft);
+  });
   submitBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     void submit();
@@ -325,15 +232,19 @@ export function openInlineFollowUp(
 
 // ================= 脉络时间线 =================
 
-export function renderThreadTimeline(
+/**
+ * 有向脉络时间线：只显示「我引用的」与「引用我的」，不再横向穿过共享枢纽。
+ * 直接相邻的节点带一个方向徽标，远亲只显示时间与摘录。
+ */
+export function renderLineageTimeline(
   bodyEl: HTMLElement,
-  chain: ThreadChain,
+  lineage: MemoLineage,
   currentMemo: Memo,
   deps: ThreadTimelineDeps
 ): void {
   const rail = bodyEl.createDiv({ cls: "memoria-thread-rail" });
 
-  for (const node of chain.nodes) {
+  for (const node of lineage.nodes) {
     const isCurrent = node.memo.file === currentMemo.file;
     const row = rail.createDiv({
       cls: "memoria-thread-node" + (isCurrent ? " is-current" : ""),
@@ -344,10 +255,22 @@ export function renderThreadTimeline(
     row.createSpan({ cls: "memoria-thread-dot" });
 
     const content = row.createDiv({ cls: "memoria-thread-content" });
-    content.createSpan({
+    const head = content.createDiv({ cls: "memoria-thread-head" });
+    head.createSpan({
       cls: "memoria-thread-time",
       text: `${node.memo.date} ${node.memo.time}`,
     });
+    if (node.direct) {
+      head.createSpan({
+        cls: "memoria-thread-role",
+        text:
+          node.role === "both"
+            ? t("connections.roleBoth")
+            : node.role === "parent"
+              ? t("connections.roleParent")
+              : t("connections.roleChild"),
+      });
+    }
     const excerpt = formatExcerptLinks(cleanMemoText(node.memo.content, 200));
     if (excerpt) {
       content.createDiv({ cls: "memoria-thread-excerpt", text: excerpt });
@@ -367,12 +290,12 @@ export function renderThreadTimeline(
     });
   }
 
-  if (chain.truncated) {
+  if (lineage.truncated) {
     rail.createDiv({
       cls: "memoria-thread-truncated",
       text: t("thread.truncated", {
-        shown: chain.nodes.length,
-        total: chain.totalReachable,
+        shown: lineage.nodes.length,
+        total: lineage.totalReachable,
       }),
     });
   }

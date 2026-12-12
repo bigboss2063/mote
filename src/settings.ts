@@ -640,17 +640,6 @@ export class MemoriaSettingTab extends PluginSettingTab {
           })
       );
 
-    // v1.1.9: 删除笔记时保留到回收站
-    new Setting(containerEl)
-      .setName(t("settings.useTrash.name"))
-      .setDesc(t("settings.useTrash.desc"))
-      .addToggle((tg) =>
-        tg.setValue(this.plugin.settings.useTrash).onChange(async (v) => {
-          this.plugin.settings.useTrash = v;
-          await this.plugin.saveSettings();
-        })
-      );
-
     // v1.2.3: 导出图片的背景主题
     new Setting(containerEl)
       .setName(t("settings.exportTheme.name"))

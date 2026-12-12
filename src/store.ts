@@ -218,27 +218,12 @@ export class MemoStore {
     if (renamed instanceof TFile) await this.reloadFile(renamed);
   }
 
-  /** 删除 memo：默认把文件移到 `_trash/`，关闭回收站则直接删。 */
+  /** 删除 memo：交给 Obsidian 原生回收站（可在系统回收站 / 库回收站里恢复）。 */
   async deleteMemo(memo: Memo): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(memo.file);
     if (!(file instanceof TFile)) throw new Error(t("error.originNotFound"));
-    if (this.settings.useTrash) {
-      await this.moveToTrash(file);
-    } else {
-      await this.app.fileManager.trashFile(file);
-    }
+    await this.app.fileManager.trashFile(file);
     this.removeFile(memo.file);
-  }
-
-  private async moveToTrash(file: TFile): Promise<void> {
-    const folder = normalizePath(this.settings.folder);
-    const trashFolder = `${folder}/_trash`;
-    await this.ensureFolder(trashFolder);
-    let path = `${trashFolder}/${file.name}`;
-    for (let i = 2; this.app.vault.getAbstractFileByPath(path); i++) {
-      path = `${trashFolder}/${file.basename} ${i}.md`;
-    }
-    await this.app.fileManager.renameFile(file, path);
   }
 
   /** 切换置顶（追加/移除 #置顶 标签） */

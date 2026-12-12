@@ -1,6 +1,8 @@
 import { App, normalizePath } from "obsidian";
 import type { Memo, MemoriaSettings } from "../types";
 import type { MemoStore } from "../store";
+import type { ConnectionIndex } from "../connections";
+import { buildMemoLinkGraph, extractWikilinks } from "../connections";
 import { SemanticIndex, embeddingConfig } from "./embedding";
 import {
   buildLexicalIndex,
@@ -23,7 +25,8 @@ export class RelatedService {
     private app: App,
     private store: MemoStore,
     private settings: MemoriaSettings,
-    private pluginDir: () => string
+    private pluginDir: () => string,
+    private connections?: ConnectionIndex
   ) {}
 
   getLexicalIndex(): LexicalIndex {
@@ -37,18 +40,10 @@ export class RelatedService {
     return this.lexicalCache.index;
   }
 
-  /** 用 Obsidian 已解析的链接表，避免自己解析 [[...]]（含别名/相对路径）。 */
+  /** 直接从 MemoStore 正文解析链接，不等 metadataCache 的异步解析。 */
   getLinks(): Map<string, Set<string>> {
-    const resolvedLinks = this.app.metadataCache?.resolvedLinks;
-    if (!resolvedLinks) return new Map();
-    const files = new Set(this.store.getAll().map((memo) => memo.file));
-    const links = new Map<string, Set<string>>();
-    for (const [source, targets] of Object.entries(resolvedLinks)) {
-      if (!files.has(source)) continue;
-      const set = new Set(Object.keys(targets).filter((target) => files.has(target)));
-      if (set.size > 0) links.set(source, set);
-    }
-    return links;
+    if (this.connections) return this.connections.getMemoLinks();
+    return buildMemoLinkGraph(this.store.getAll()).outgoing;
   }
 
   getSemanticIndex(): SemanticIndex {
@@ -103,7 +98,7 @@ export class RelatedService {
     draftFile: string,
     excludeFile?: string
   ): Map<string, Set<string>> {
-    const targets = draftLinkTargets(draftText);
+    const targets = extractWikilinks(draftText).map((link) => link.target);
     if (targets.length === 0) return new Map();
 
     const paths = new Set<string>();
@@ -136,22 +131,4 @@ export class RelatedService {
     if (matched.size > 0) links.set(draftFile, matched);
     return links;
   }
-}
-
-const DRAFT_WIKILINK_RE = /\[\[([^\]\n]+)\]\]/g;
-
-/** 抽出 [[目标]]，丢掉别名与 #小节，嵌入语法 ![[...]] 不算引用。 */
-function draftLinkTargets(text: string): string[] {
-  const targets: string[] = [];
-  for (const match of text.matchAll(DRAFT_WIKILINK_RE)) {
-    const start = match.index ?? 0;
-    if (start > 0 && text[start - 1] === "!") continue;
-    const inner = match[1];
-    const pipe = inner.indexOf("|");
-    const withoutAlias = pipe >= 0 ? inner.slice(0, pipe) : inner;
-    const hash = withoutAlias.indexOf("#");
-    const target = (hash >= 0 ? withoutAlias.slice(0, hash) : withoutAlias).trim();
-    if (target) targets.push(target);
-  }
-  return targets;
 }

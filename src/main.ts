@@ -20,6 +20,7 @@ import {
   VIEW_TYPE_MEMORIA_INSIGHT,
 } from "./types";
 import { MemoStore } from "./store";
+import { ConnectionIndex } from "./connections";
 import { MemoriaView } from "./view";
 import { MemoriaSettingTab } from "./settings";
 import { StatsView } from "./stats";
@@ -36,7 +37,9 @@ export default class MemoriaPlugin extends Plugin {
   settings!: MemoriaSettings;
   store!: MemoStore;
   related!: RelatedService;
+  connections!: ConnectionIndex;
   private unloaded = false;
+  private metadataDebounce: number | null = null;
   /** data.json 里没有 templates 字段：locale 初始化之后要补一份本地化默认模板。 */
   private templatesMissing = false;
 
@@ -54,11 +57,13 @@ export default class MemoriaPlugin extends Plugin {
     }
 
     this.store = new MemoStore(this.app, this.settings);
+    this.connections = new ConnectionIndex(this.app, this.store, this.settings);
     this.related = new RelatedService(
       this.app,
       this.store,
       this.settings,
-      () => this.manifest?.dir ?? `${this.app.vault.configDir}/plugins/mote`
+      () => this.manifest?.dir ?? `${this.app.vault.configDir}/plugins/mote`,
+      this.connections
     );
 
     // 注册视图
@@ -223,6 +228,23 @@ export default class MemoriaPlugin extends Plugin {
 
     this.addSettingTab(new MemoriaSettingTab(this.app, this));
 
+    // 外部连接（洞察 / 普通笔记）仍然读 metadataCache：解析完成后防抖重算一次。
+    if (typeof this.app.metadataCache?.on === "function") {
+      this.registerEvent(
+        this.app.metadataCache.on("resolved", () => {
+          if (this.unloaded) return;
+          if (this.metadataDebounce !== null) {
+            window.clearTimeout(this.metadataDebounce);
+          }
+          this.metadataDebounce = window.setTimeout(() => {
+            this.metadataDebounce = null;
+            if (this.unloaded) return;
+            this.connections.notifyMetadataChanged();
+          }, 150);
+        })
+      );
+    }
+
     this.app.workspace.onLayoutReady(() => {
       if (this.unloaded) return;
       // One Markdown-only scan also populates restored statistics/calendar views.
@@ -238,6 +260,10 @@ export default class MemoriaPlugin extends Plugin {
 
   onunload(): void {
     this.unloaded = true;
+    if (this.metadataDebounce !== null) {
+      window.clearTimeout(this.metadataDebounce);
+      this.metadataDebounce = null;
+    }
     // 由 Obsidian 自动清理视图
   }
 

@@ -167,8 +167,6 @@ export interface MemoriaSettings {
    *   笔记跨度长（8 年甚至更多）的用户，右侧年份列表会很长造成视觉干扰，
    *   关闭后可隐藏。默认 true（沿用老行为，不影响现有用户） */
   showSidebarYears: boolean;
-  /** v1.1.9: 删除笔记时把文件移到 `_trash/`（关掉就是硬删除） */
-  useTrash: boolean;
   /** v1.2.3: 导出图片的背景主题。
    *   "auto" = 跟随 Obsidian 浅/深色
    *   "random" = 每次从预设色板随机一种
@@ -264,9 +262,8 @@ export const DEFAULT_SETTINGS: MemoriaSettings = {
   pageSize: 50,
   showSidebarTags: false,
   showSidebarYears: true,
-  useTrash: true,
   exportTheme: "auto",
-  collapseLineLimit: 8,
+  collapseLineLimit: 12,
   dailyGoal: 5,
   density: "cozy",
   contentWidth: "balanced",

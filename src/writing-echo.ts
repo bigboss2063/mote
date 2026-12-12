@@ -8,7 +8,7 @@ import type { Memo } from "./types";
 import { extractTags } from "./parser";
 import { cleanMemoText } from "./ai/text";
 import { findRelated, type LexicalIndex, type RelatedItem } from "./ai/related";
-import { formatExcerptLinks } from "./backlinks";
+import { formatExcerptLinks } from "./connections";
 import { t } from "./i18n";
 
 /** 去掉标签与链接后的正文至少这么多字才值得召回，避免刚敲两个字就刷出一堆东西。 */

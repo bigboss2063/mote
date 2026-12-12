@@ -85,6 +85,8 @@ export interface FindRelatedOptions {
   seedVector?: Float32Array;
   /** file -> 它引用的 memo 文件集合 */
   links?: Map<string, Set<string>>;
+  /** 卡片发现时排除已经连上的笔记；AI 洞察不传，保留完整链接信号。 */
+  excludeFiles?: ReadonlySet<string>;
   maxPerDate?: number;
   maxPerTopTag?: number;
   allowBroadTagOnly?: boolean;
@@ -347,6 +349,7 @@ export function findRelated(
   const candidates: Candidate[] = [];
   for (const entry of index.entries) {
     if (entry.memo.file === seed.file) continue;
+    if (options.excludeFiles?.has(entry.memo.file)) continue;
     const lex = bm25WithStats(entry, queryTerms, index, hasMultiCharTerms);
     const lexicalNorm = seedMaxLexical > 0 ? lex.score / seedMaxLexical : 0;
     const termCoverage = queryTerms.length > 0 ? lex.matchedTerms / queryTerms.length : 0;

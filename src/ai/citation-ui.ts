@@ -98,6 +98,14 @@ export function decorateSourceLinks(
       continue;
     }
     if (!target.path.startsWith(prefix)) continue;
+    const relative = target.path.slice(prefix.length);
+    // 遗留的 `_trash/` 等内部目录不是活链接，洞察文件除外。
+    if (
+      relative.split("/").some((segment) => segment.startsWith("_")) &&
+      !target.path.startsWith(prefix + "_insights/")
+    ) {
+      continue;
+    }
     if (!memoFileInfo(target.path) && !target.path.startsWith(prefix + "_insights/")) continue;
     if (target.extension !== "md") continue;
     link.replaceWith(createCitationButton(root.ownerDocument, app, target.path, onOpenSource));
