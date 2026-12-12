@@ -99,6 +99,23 @@ test("memo and insight links become interactive arrows; ordinary, subpath and ou
   for (const link of [ordinary, outside, heading]) assert.equal(link.replacement, undefined);
 });
 
+test("links into the legacy _trash folder are never turned into citation buttons", () => {
+  const f = fixture();
+  const trashedMemo = f.add("trashed", "Mote/_trash/2026-11-06 10.00.md");
+  const trashedNote = f.add("trashed-note", "Mote/_trash/2026-11-07 11.00 Scratch.md");
+  const nestedTrash = f.add("nested-trash", "Mote/_trash/2026/2026-11-06 10.00.md");
+  const insight = f.add("insight", "Mote/_insights/Pattern.md");
+  const memo = f.add("memo", "Mote/2026/2026-11-06 10.00.md");
+  f.decorate();
+
+  for (const link of [trashedMemo, trashedNote, nestedTrash]) {
+    assert.equal(link.replacement, undefined);
+  }
+  for (const link of [insight, memo]) {
+    assert.equal(link.replacement.className, "memoria-insight-cite");
+  }
+});
+
 test("fresh rendering and cached clones each receive working arrow listeners", () => {
   const f = fixture();
   const first = f.add("memo", "Mote/2026/2026-11-06 10.00.md");

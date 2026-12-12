@@ -63,7 +63,7 @@ async function fixture() {
     require: () => ({TFile, normalizePath: p => p}),
   });
   const store = new module.exports.MemoStore(
-    {vault, fileManager}, {folder: "Mote", useTrash: false});
+    {vault, fileManager}, {folder: "Mote"});
   return {store, files, writes, renames, deleted, vault};
 }
 
@@ -129,20 +129,33 @@ test("editMemoDateTime onto an occupied minute picks the next suffix", async () 
   assert.equal(f.store.getAll().filter(m => m.content === "second").length, 1);
 });
 
-test("deleteMemo moves the file to _trash/ when trash is on", async () => {
+test("deleteMemo hands the file to Obsidian's native trash and drops it from the store", async () => {
   const f = await seeded();
-  f.store.settings.useTrash = true;
   await f.store.deleteMemo(f.second);
-  assert.ok(f.files.has("Mote/_trash/2026-10-21 10.00.01.md"));
+  assert.deepEqual(f.deleted, ["Mote/2026/2026-10-21 10.00.01.md"]);
+  assert.equal(f.files.has("Mote/2026/2026-10-21 10.00.01.md"), false);
+  assert.equal(f.files.has("Mote/_trash/2026-10-21 10.00.01.md"), false);
   assert.equal(f.store.getAll().some(m => m.content === "second"), false);
   assert.equal(f.store.getAll().some(m => m.content === "first"), true);
 });
 
-test("deleteMemo hard-deletes when trash is off", async () => {
+test("deleteMemo refuses a memo whose file is already gone", async () => {
   const f = await seeded();
-  await f.store.deleteMemo(f.second);
-  assert.deepEqual(f.deleted, ["Mote/2026/2026-10-21 10.00.01.md"]);
-  assert.equal(f.store.getAll().length, 1);
+  f.files.delete(f.second.file);
+  await assert.rejects(() => f.store.deleteMemo(f.second));
+  assert.deepEqual(f.deleted, []);
+});
+
+test("legacy files already sitting in Mote/_trash/ on disk stay invisible", async () => {
+  const f = await fixture();
+  const trashed = new TFile("Mote/_trash/2026-10-21 10.00.md", "已删除的旧笔记");
+  const live = new TFile("Mote/2026/2026-10-21 10.00.md", "还在的笔记");
+  f.files.set(trashed.path, trashed);
+  f.files.set(live.path, live);
+  await f.store.reloadAll();
+  assert.equal(f.store.isInFolder(trashed), false);
+  assert.equal(f.store.isInFolder(live), true);
+  assert.deepEqual([...f.store.getAll().map(m => m.file)], [live.path]);
 });
 
 test("memos outside the folder or not matching the name pattern are ignored", async () => {

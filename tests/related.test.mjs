@@ -271,6 +271,34 @@ test("links rank both ahead of single links and bypass diversity caps in pass 1"
   assert.ok(items.every((item) => item.reasons.link !== null));
 });
 
+test("excludeFiles removes already-linked memos in card mode, while insight mode keeps them on top", () => {
+  const seed = memo("Mote/seed.md", "关于架构边界的核心思考", {date: "2026-11-06", tags: ["架构"]});
+  const linked = memo("Mote/linked.md", "架构边界的进一步推演与落地", {date: "2026-11-01", tags: ["架构"]});
+  const unlinked = memo("Mote/unlinked.md", "架构边界在数据层的另一种切法", {date: "2026-11-02", tags: ["架构"]});
+  const filler = Array.from({length: 18}, (_, i) =>
+    memo(`Mote/fill-${i}.md`, `日常流水账记录第 ${i} 篇`, {date: "2026-10-01"})
+  );
+  const index = related.buildLexicalIndex([seed, linked, unlinked, ...filler]);
+  const links = new Map([
+    [seed.file, new Set([linked.file])],
+    [linked.file, new Set([seed.file])],
+  ]);
+
+  // AI 洞察不传 excludeFiles：显式双链仍然是第一信号。
+  const insightItems = related.findRelated(seed, index, {mode: "insight", links});
+  assert.equal(insightItems[0].memo.file, linked.file);
+  assert.equal(insightItems[0].reasons.link, "both");
+
+  // 卡片「发现」排除已经连上的笔记，只留还没连接的候选。
+  const cardItems = related.findRelated(seed, index, {
+    mode: "card",
+    links,
+    excludeFiles: new Set([linked.file]),
+  });
+  assert.equal(cardItems.some((item) => item.memo.file === linked.file), false);
+  assert.equal(cardItems.some((item) => item.memo.file === unlinked.file), true);
+});
+
 test("wikilink normalization drops Mote timestamp noise while keeping note titles and aliases", () => {
   const seed = memo(
     "Mote/2026/2026-04-25 12.43.md",

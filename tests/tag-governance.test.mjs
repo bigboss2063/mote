@@ -510,7 +510,7 @@ test("reloadAll shares the in-flight scan and flips isLoaded", async () => {
       f.content = content;
     },
   };
-  const store = new MemoStore({ vault, fileManager: {} }, { folder: "Mote", useTrash: false });
+  const store = new MemoStore({ vault, fileManager: {} }, { folder: "Mote" });
 
   assert.equal(store.isLoaded(), false);
   const first = store.reloadAll();
@@ -543,7 +543,7 @@ test("addMemo returns the created file path", async () => {
       f.content = content;
     },
   };
-  const store = new MemoStore({ vault, fileManager: {} }, { folder: "Mote", useTrash: false });
+  const store = new MemoStore({ vault, fileManager: {} }, { folder: "Mote" });
   const path = await store.addMemo("hello", new Date(2026, 9, 21, 10, 0));
   assert.equal(path, "Mote/2026/2026-10-21 10.00.md");
   assert.equal(await store.addMemo("   ", new Date(2026, 9, 21, 10, 0)), undefined);

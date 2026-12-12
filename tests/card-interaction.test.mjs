@@ -86,12 +86,12 @@ test("batch mode never enters edit mode on double-click", () => {
 });
 
 for (const [density, limit, height, threshold] of [
-  ["compact", 8, 180, 96], // Clipped in compact mode, below the cozy threshold.
-  ["compact", 0, 180, 96], // Compact previews still need a way to expand.
-  ["compact", 4, 360, 96],
-  ["compact", 8, 72, null],
-  ["cozy", 8, 180, null],
-  ["cozy", 8, 360, 192],
+  ["compact", 12, 240, 192], // Clipped in compact mode at 8 lines, below cozy 12 lines.
+  ["compact", 0, 240, 192], // Compact previews still cap at 8 lines when collapseLineLimit is 0.
+  ["compact", 4, 360, 96], // Compact respects a smaller explicit collapseLineLimit.
+  ["compact", 12, 180, null], // Short/medium memos stay unclipped in compact mode.
+  ["cozy", 12, 260, null],
+  ["cozy", 12, 360, 288],
   ["cozy", 0, 360, null],
 ]) {
   test(`${density} memo folding: limit=${limit}, height=${height}`, () => {
