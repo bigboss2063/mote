@@ -842,6 +842,14 @@ const zhCN: Dict = {
   "search.semanticPending": "正在进行语义检索…",
   "settings.smartSearch.name": "智能搜索（词法 + 语义）",
   "settings.smartSearch.desc": "主搜索框在精确匹配之外，自动补充模糊词法与语义向量（需配置嵌入模型）相关结果",
+
+  // 卡片原地编辑
+  "inlineEdit.title": "编辑笔记",
+  "inlineEdit.placeholder": "编辑内容…",
+  "inlineEdit.save": "保存",
+  "inlineEdit.escalate": "顶部编辑",
+  "inlineEdit.editTime": "修改时间",
+  "inlineEdit.saved": "已保存修改",
 };
 
 /** 英文词典（国际化基线） */
@@ -1662,6 +1670,14 @@ const enUS: Dict = {
   "search.semanticPending": "Searching semantically...",
   "settings.smartSearch.name": "Smart search (lexical + semantic)",
   "settings.smartSearch.desc": "Augment exact search in the main search bar with BM25 fuzzy matches and semantic vector recall (when embeddings are configured)",
+
+  // Inline card editing
+  "inlineEdit.title": "Edit memo",
+  "inlineEdit.placeholder": "Edit memo...",
+  "inlineEdit.save": "Save",
+  "inlineEdit.escalate": "Top editor",
+  "inlineEdit.editTime": "Edit time",
+  "inlineEdit.saved": "Changes saved",
 };
 
 let currentDict: Dict = zhCN;
