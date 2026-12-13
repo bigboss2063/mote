@@ -157,6 +157,19 @@ export class MemoriaSettingTab extends PluginSettingTab {
           })
       );
 
+    new Setting(containerEl)
+      .setName(t("settings.smartSearch.name"))
+      .setDesc(t("settings.smartSearch.desc"))
+      .addToggle((tg) =>
+        tg
+          .setValue(this.plugin.settings.enableSmartSearch !== false)
+          .onChange(async (v) => {
+            this.plugin.settings.enableSmartSearch = v;
+            await this.plugin.saveSettings();
+            this.plugin.store.notifyChange();
+          })
+      );
+
     // v1.4.0: 每日目标笔记数
     new Setting(containerEl)
       .setName(t("settings.dailyGoal.name"))
@@ -494,7 +507,27 @@ export class MemoriaSettingTab extends PluginSettingTab {
         })
       );
 
-    const archivedCount = dailyReview.archivedFiles.length;
+    new Setting(containerEl)
+      .setName(t("settings.dailyReview.remind.name"))
+      .setDesc(t("settings.dailyReview.remind.desc"))
+      .addToggle((tg) =>
+        tg
+          .setValue(dailyReview.remindOnStartup !== false)
+          .onChange(async (v) => {
+            this.plugin.settings.dailyReview = {
+              ...cloneDailyReviewConfig(this.plugin.settings.dailyReview),
+              remindOnStartup: v,
+            };
+            await this.plugin.saveSettings();
+          })
+      );
+
+    // 忽略名单可能同时存在于 data.json 和库里的 _review-state.json：
+    // 跨设备同步过来的那部分只在同步状态里，这里取并集才数得全。
+    const archivedCount = new Set([
+      ...dailyReview.archivedFiles,
+      ...(this.plugin.reviewSync?.getArchivedFiles() ?? []),
+    ]).size;
     new Setting(containerEl)
       .setName(t("settings.dailyReview.archived.name"))
       .setDesc(t("settings.dailyReview.archived.desc"))
@@ -510,6 +543,8 @@ export class MemoriaSettingTab extends PluginSettingTab {
               ...cloneDailyReviewConfig(this.plugin.settings.dailyReview),
               archivedFiles: [],
             };
+            this.plugin.reviewSync?.clearArchivedFiles();
+            await this.plugin.reviewSync?.flush();
             await this.plugin.saveSettings();
             this.plugin.store.notifyChange();
             new Notice(t("settings.dailyReview.archived.done"));

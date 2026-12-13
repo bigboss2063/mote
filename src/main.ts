@@ -7,11 +7,13 @@ import {
   TFile,
   WorkspaceLeaf,
   Notice,
+  setIcon,
 } from "obsidian";
 import type { Editor, MarkdownFileInfo, MarkdownView } from "obsidian";
 import {
   cloneDailyReviewConfig,
   defaultTemplatesForLocale,
+  DEFAULT_DAILY_REVIEW,
   DEFAULT_SETTINGS,
   MemoriaSettings,
   VIEW_TYPE_MEMORIA,
@@ -32,12 +34,48 @@ import { DEFAULT_SCOPE_FILTER, describeScopeFilter } from "./ai/scope";
 import { initLocale, getCurrentLocale, t } from "./i18n";
 import { createMainLeaf, openMemoriaView } from "./workspace";
 import { buildVaultExcerpt, findNearestHeading } from "./capture-enhance";
+import {
+  closeActiveQuickCaptureModal,
+  openQuickCaptureModal,
+} from "./quick-capture";
+import {
+  ReviewSyncStore,
+  markDailyReviewReminded,
+  reviewStatePath,
+  shouldShowDailyReviewReminder,
+} from "./review-sync";
+import { getTotalRemainingReviewCount } from "./daily-review";
+import { fmtDate } from "./parser";
+import type { QuoteCandidate } from "./quote-suggest";
+
+/** 速记弹窗草稿的 localStorage key。 */
+const QUICK_CAPTURE_DRAFT_KEY = "mote:quick-capture-draft";
+
+function readQuickCaptureDraft(): string {
+  try {
+    return window.localStorage.getItem(QUICK_CAPTURE_DRAFT_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeQuickCaptureDraft(draft: string): void {
+  try {
+    window.localStorage.setItem(QUICK_CAPTURE_DRAFT_KEY, draft);
+  } catch {
+    // 隐私模式 / 配额已满：草稿丢了不影响记笔记本身。
+  }
+}
 
 export default class MemoriaPlugin extends Plugin {
   settings!: MemoriaSettings;
   store!: MemoStore;
   related!: RelatedService;
   connections!: ConnectionIndex;
+  /** 回顾状态的跨设备同步仓库（构造零 I/O，layoutReady 之后才读盘）。 */
+  reviewSync!: ReviewSyncStore;
+  /** 桌面端状态栏上的「回顾 N」入口；没有剩余卡片时隐藏。 */
+  private reviewStatusBarEl: HTMLElement | null = null;
   private unloaded = false;
   private metadataDebounce: number | null = null;
   /** data.json 里没有 templates 字段：locale 初始化之后要补一份本地化默认模板。 */
@@ -65,6 +103,42 @@ export default class MemoriaPlugin extends Plugin {
       () => this.manifest?.dir ?? `${this.app.vault.configDir}/plugins/mote`,
       this.connections
     );
+
+    // 构造函数零 I/O：startup 的 headless fixture 里 vault 可能根本没有 adapter，
+    // 读盘统一推迟到 onLayoutReady。
+    this.reviewSync = new ReviewSyncStore({
+      readFile: async () => {
+        const adapter = this.app.vault.adapter;
+        if (!adapter) return null;
+        const path = reviewStatePath(this.settings.folder);
+        if (!(await adapter.exists?.(path))) return null;
+        return (await adapter.read?.(path)) ?? null;
+      },
+      writeFile: async (data) => {
+        const adapter = this.app.vault.adapter;
+        if (!adapter?.write) return;
+        const path = reviewStatePath(this.settings.folder);
+        const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+        if (folder && !(await adapter.exists?.(folder))) {
+          await adapter.mkdir?.(folder);
+        }
+        await adapter.write(path, data);
+      },
+    });
+
+    // 桌面端状态栏入口：只在还有未回顾卡片时出现，不占常驻位置。
+    if (!Platform.isMobile && typeof this.addStatusBarItem === "function") {
+      const el = this.addStatusBarItem();
+      el.addClass("memoria-review-statusbar");
+      el.setAttr("aria-label", t("dailyReview.entry"));
+      el.addClass("memoria-hidden");
+      el.addEventListener("click", () => {
+        void this.openDailyReview().catch((err: unknown) => {
+          console.error("[Mote] Failed to open daily review:", err);
+        });
+      });
+      this.reviewStatusBarEl = el;
+    }
 
     // 注册视图
     this.registerView(
@@ -192,6 +266,7 @@ export default class MemoriaPlugin extends Plugin {
     // 文件变化监听
     this.registerEvent(
       this.app.vault.on("modify", (f) => {
+        this.onReviewStateFileEvent(f);
         if (f instanceof TFile && this.store.isInFolder(f)) {
           void this.store.reloadFile(f).catch((err: unknown) => {
             console.error("[Mote] Failed to reload modified note:", err);
@@ -208,6 +283,7 @@ export default class MemoriaPlugin extends Plugin {
       this.app.vault.on("create", (f) => {
         // Vault initialization emits create for existing files, including attachments.
         if (!this.app.workspace.layoutReady) return;
+        this.onReviewStateFileEvent(f);
         if (f instanceof TFile && this.store.isInFolder(f)) {
           void this.store.reloadFile(f).catch((err: unknown) => {
             console.error("[Mote] Failed to load created note:", err);
@@ -248,12 +324,121 @@ export default class MemoriaPlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       if (this.unloaded) return;
       // One Markdown-only scan also populates restored statistics/calendar views.
-      void this.store.reloadAll().catch((err: unknown) => {
-        console.error("[Mote] Failed to load notes after startup:", err);
-      });
+      void this.store
+        .reloadAll()
+        .then(async () => {
+          if (this.unloaded) return;
+          await this.initReviewSync();
+        })
+        .catch((err: unknown) => {
+          console.error("[Mote] Failed to load notes after startup:", err);
+        });
       if (!this.settings.openOnStartup) return;
       void this.activateView().catch((err: unknown) => {
         console.error("[Mote] Failed to open on startup:", err);
+      });
+    });
+  }
+
+  /** 别的设备同步过来的 _review-state.json：重新读盘合并，状态真的变了才通知界面。 */
+  private onReviewStateFileEvent(f: unknown): void {
+    const path = (f as { path?: unknown } | null)?.path;
+    if (typeof path !== "string") return;
+    if (path !== reviewStatePath(this.settings.folder)) return;
+    void this.reviewSync
+      .reloadFromDisk()
+      .then((changed) => {
+        if (!changed || this.unloaded) return;
+        this.updateReviewStatusBar();
+        this.store.notifyChange();
+      })
+      .catch((err: unknown) => {
+        console.error("[Mote] Failed to reload review state:", err);
+      });
+  }
+
+  /** 笔记扫完之后：读同步状态、挂状态栏、按需轻提示一次。 */
+  private async initReviewSync(): Promise<void> {
+    // headless fixture 的 vault 没有 adapter：没有跨设备同步可言，只用内存状态。
+    if (this.app.vault.adapter) {
+      await this.reviewSync.load(
+        this.settings.dailyReview?.archivedFiles ?? [],
+        this.app.vault.getName?.()
+      );
+      // reloadAll 的变更事件早在读盘之前就发出去了：启动时已经开着的 Mote
+      // 视图拿到的还是同步前的计数，这里补发一次。
+      if (!this.unloaded) this.store.notifyChange();
+    }
+    this.store.onChange(() => this.updateReviewStatusBar());
+    this.updateReviewStatusBar();
+
+    const config = this.settings.dailyReview ?? DEFAULT_DAILY_REVIEW;
+    if (!config.enabled) return;
+    const todayStr = fmtDate(new Date());
+    const remaining = this.getReviewRemaining(todayStr);
+    const remind = config.remindOnStartup !== false;
+    if (!shouldShowDailyReviewReminder(this.reviewSync, todayStr, remaining, remind)) {
+      return;
+    }
+    markDailyReviewReminded(this.reviewSync, todayStr);
+    this.showDailyReviewReminder(remaining);
+  }
+
+  private getReviewRemaining(todayStr: string): number {
+    const config = this.settings.dailyReview ?? DEFAULT_DAILY_REVIEW;
+    if (!config.enabled) return 0;
+    return getTotalRemainingReviewCount(
+      this.store.getAll(),
+      config,
+      todayStr,
+      this.settings.enableSmartReview,
+      undefined,
+      this.app.vault.getName?.(),
+      this.reviewSync
+    );
+  }
+
+  /** 桌面端状态栏的「回顾 N」：没有剩余卡片或入口关掉时整条隐藏。 */
+  private updateReviewStatusBar(): void {
+    const el = this.reviewStatusBarEl;
+    if (!el) return;
+    const config = this.settings.dailyReview ?? DEFAULT_DAILY_REVIEW;
+    const remaining = config.enabled
+      ? this.getReviewRemaining(fmtDate(new Date()))
+      : 0;
+    if (remaining <= 0) {
+      el.addClass("memoria-hidden");
+      return;
+    }
+    el.removeClass("memoria-hidden");
+    el.empty();
+    setIcon(el.createSpan({ cls: "memoria-statusbar-icon" }), "book-open-check");
+    el.createSpan({ text: t("dailyReview.statusBar", { n: remaining }) });
+  }
+
+  /**
+   * 回顾弹窗里翻卡只写牌组、不发 store 变化事件，状态栏因此会停在旧计数上；
+   * 视图关弹窗时调一次这里。
+   */
+  public refreshReviewStatusBar(): void {
+    this.updateReviewStatusBar();
+  }
+
+  /** 启动时的一次性轻提示：点提示本身就能打开回顾。 */
+  private showDailyReviewReminder(remaining: number): void {
+    if (typeof Notice !== "function") return;
+    const notice = new Notice(t("dailyReview.reminderNotice", { n: remaining }));
+    const { containerEl, noticeEl } = notice as unknown as {
+      containerEl?: HTMLElement;
+      noticeEl?: HTMLElement;
+    };
+    const el = containerEl ?? noticeEl;
+    if (!el) return;
+    el.addClass("memoria-review-reminder");
+    el.addEventListener("click", () => {
+      notice.hide();
+      void this.openDailyReview().catch((err: unknown) => {
+        console.error("[Mote] Failed to open daily review:", err);
       });
     });
   }
@@ -264,6 +449,8 @@ export default class MemoriaPlugin extends Plugin {
       window.clearTimeout(this.metadataDebounce);
       this.metadataDebounce = null;
     }
+    closeActiveQuickCaptureModal();
+    void this.reviewSync?.flush();
     // 由 Obsidian 自动清理视图
   }
 
@@ -294,6 +481,7 @@ export default class MemoriaPlugin extends Plugin {
     this.settings.enableWritingEcho = this.settings.enableWritingEcho ?? true;
     this.settings.enableWritingEchoSemantic =
       this.settings.enableWritingEchoSemantic ?? true;
+    this.settings.enableSmartSearch = this.settings.enableSmartSearch ?? true;
     this.settings.autoFetchUrlTitle = this.settings.autoFetchUrlTitle ?? true;
   }
 
@@ -409,133 +597,68 @@ export default class MemoriaPlugin extends Plugin {
       return;
     }
 
-    // v1.1.15: 防重复打开 —— 连按两次 Ctrl+Shift+M 之前会挂两层 backdrop，
-    //   第一次关只能关最上层，底下一层变成拦截所有点击的"幽灵蒙版"。
-    const existing = activeDocument.querySelector(
-      ".memoria-modal-backdrop"
-    );
-    if (existing) {
-      const ta0 = existing.querySelector<HTMLTextAreaElement>("textarea");
-      if (ta0) ta0.focus();
-      return;
-    }
-
-    const backdrop = activeDocument.createElement("div");
-    backdrop.addClass("memoria-modal-backdrop");
-    const box = backdrop.createDiv({ cls: "memoria-modal" });
-    box.createDiv({
-      cls: "memoria-modal-title",
-      text: t("quickCapture.title"),
-    });
-    const ta = box.createEl("textarea", {
-      cls: "memoria-modal-textarea",
-      attr: { placeholder: t("quickCapture.placeholder") },
-    });
-    const btnRow = box.createDiv({ cls: "memoria-modal-btns" });
-    const cancel = btnRow.createEl("button", { text: t("quickCapture.cancel") });
-    const save = btnRow.createEl("button", {
-      text: t("quickCapture.send"),
-      cls: "mod-cta",
-    });
-    activeDocument.body.appendChild(backdrop);
-
-    // v1.1.15: 插件卸载 / 禁用时自动清理弹窗（避免残留蒙版和 listener）
-    // v1.4.11: 同时清理 mousedown 里挂出的全局 mouseup listener（见下方 pendingMouseUp）
-    let pendingMouseUp: ((ev: MouseEvent) => void) | null = null;
-    let closed = false;
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      if (pendingMouseUp) {
-        activeDocument.removeEventListener("mouseup", pendingMouseUp, true);
-        pendingMouseUp = null;
-      }
-      backdrop.remove();
-    };
-    this.register(() => {
-      close();
-    });
-    window.setTimeout(() => ta.focus(), 20);
-
-    // v1.1.10: textarea 高度自适应（和主输入框行为一致）
-    const autoResize = () => {
-      ta.setCssStyles({ height: "auto" });
-      ta.setCssStyles({ height: `${ta.scrollHeight + 2}px` });
-    };
-    ta.addEventListener("input", autoResize);
-    window.setTimeout(autoResize, 0);
-
-    const submit = async () => {
-      const text = ta.value.trim();
-      if (!text) {
-        close();
-        return;
-      }
-      try {
+    openQuickCaptureModal({
+      app: this.app,
+      memoFolder: this.settings.folder,
+      sendHotkey: this.settings.sendHotkey,
+      locale: getCurrentLocale(),
+      templates: this.settings.templates,
+      autoFetchUrlTitle: this.settings.autoFetchUrlTitle ?? true,
+      onSubmit: async (text) => {
         await this.store.addMemo(text);
-        new Notice(t("notice.saved"));
-        close();
-      } catch (e) {
-        new Notice(t("notice.saveFailed", { msg: (e as Error).message }));
-      }
-    };
+      },
+      onUploadImage: async (file) => {
+        const ext = (file.name.split(".").pop() || "png").toLowerCase();
+        return this.store.saveImageAttachment(await file.arrayBuffer(), ext);
+      },
+      collectQuoteCandidates: () => this.collectQuickCaptureQuotes(),
+      echoDeps:
+        this.settings.enableWritingEcho !== false
+          ? {
+              isEnabled: () => this.settings.enableWritingEcho !== false,
+              // 弹窗自己接管 onReveal：先存草稿、关窗，再把目标笔记定位出来。
+              onReveal: () => {},
+              getLexicalIndex: () => this.related.getLexicalIndex(),
+              getVectors: () => this.related.getSemanticIndex().vectors(),
+              isSemanticEnabled: () =>
+                this.settings.enableWritingEchoSemantic !== false &&
+                Boolean(
+                  this.settings.aiEnabled &&
+                    this.settings.aiConsent &&
+                    this.settings.aiEmbeddingModel?.trim()
+                ),
+              ensureSemanticLoaded: () => this.related.ensureSemanticLoaded(),
+              embedDraft: (text) => this.related.embedDraft(text),
+              resolveDraftLinks: (draftText, draftFile, excludeFile) =>
+                this.related.resolveDraftLinks(draftText, draftFile, excludeFile),
+            }
+          : undefined,
+      onRevealMemo: (file) => {
+        void this.activateView()
+          .then((leaf) => {
+            if (leaf.view instanceof MemoriaView) leaf.view.revealMemo({ file });
+          })
+          .catch((err: unknown) => {
+            console.error("[Mote] Failed to reveal memo:", err);
+          });
+      },
+      loadDraft: readQuickCaptureDraft,
+      saveDraft: writeQuickCaptureDraft,
+    });
+  }
 
-    cancel.addEventListener("click", close);
-    // v1.1.10 bug 修复: 原用 `click` 判定 target === backdrop 会把
-    //   "在 textarea 右下角 resize 拖拽时松手到 backdrop 上" 误判为点击，
-    //   导致速记弹窗无故消失。改为更严格的 mousedown 起点判定 —— 只有
-    //   "按下时就在 backdrop 自身"（不是从 box / textarea 拖出来的）才关闭。
-    // v1.4.11: 原实现每次 mousedown 都 activeDocument.addEventListener("mouseup",...)
-    //   如果 mousedown 后用户把鼠标拖出浏览器窗口松手，mouseup 拿不到事件，
-    //   这个 listener 就永久挂在 activeDocument 上。现在用 pendingMouseUp 作为 slot，
-    //   新的 mousedown 覆盖前会先清理上一个。
-    backdrop.addEventListener("mousedown", (e) => {
-      if (e.target === backdrop) {
-        // 清掉可能遗留的上一个 mouseup
-        if (pendingMouseUp) {
-          activeDocument.removeEventListener("mouseup", pendingMouseUp, true);
-        }
-        const up = (ev: MouseEvent) => {
-          activeDocument.removeEventListener("mouseup", up, true);
-          pendingMouseUp = null;
-          if (ev.target === backdrop) close();
-        };
-        pendingMouseUp = up;
-        activeDocument.addEventListener("mouseup", up, true);
-      }
-    });
-    ta.addEventListener("keydown", (e) => {
-      // v2.0.17: 按用户设置的 sendHotkey 决定发送键，两种模式完全互斥
-      //   - enter 模式：仅纯 Enter 发送（含 IME 保护）+ Shift+Enter 换行；Ctrl+Enter 不响应
-      //   - ctrl-enter 模式：仅 Ctrl/Cmd+Enter 发送；纯 Enter 换行
-      const mode = this.settings.sendHotkey;
-      if (e.key === "Enter") {
-        const isMod = e.ctrlKey || e.metaKey;
-        const isShift = e.shiftKey;
-        if (mode === "enter" && !isMod && !isShift) {
-          // 纯 Enter：IME 组合态下是"确认候选"，不发送
-          if (!e.isComposing) {
-            e.preventDefault();
-            void submit();
-            return;
-          }
-        } else if (mode === "ctrl-enter" && isMod && !isShift) {
-          e.preventDefault();
-          void submit();
-          return;
-        }
-      }
-      // 其他 IME 组合态按键直接放过
-      if (e.isComposing) {
-        return;
-      }
-      if (e.key === "Escape") {
-        close();
-      }
-    });
-    save.addEventListener("click", () => {
-      void submit();
-    });
+  /** 速记弹窗的 `@` 引用候选：全部 memo，按时间倒序。 */
+  private async collectQuickCaptureQuotes(): Promise<QuoteCandidate[]> {
+    return this.store
+      .getAll()
+      .map((memo) => ({
+        file: memo.file,
+        title: `${memo.date} ${memo.time}`,
+        snippet: memo.content,
+        kind: "memo" as const,
+        time: memo.datetime.getTime(),
+      }))
+      .sort((a, b) => b.time - a.time);
   }
 
   private async handleProtocolCapture(

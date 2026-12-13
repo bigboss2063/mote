@@ -337,6 +337,8 @@ export interface MemoriaSettings {
   enableWritingEcho: boolean;
   /** 写作回响是否允许使用语义嵌入（需已配置嵌入模型并开启 AI 授权）。 */
   enableWritingEchoSemantic?: boolean;
+  /** 主搜索框在精确匹配之外是否补充模糊词法 / 语义召回（缺省视为开启）。 */
+  enableSmartSearch?: boolean;
   /** v2.0.0: UI 语言。"auto" 会跟随 Obsidian 的 moment locale；否则强制指定 */
   language: "auto" | "zh-CN" | "en-US";
   /** v2.0.16: 发送快捷键模式。
@@ -419,6 +421,7 @@ export const DEFAULT_SETTINGS: MemoriaSettings = {
   enableSmartReview: true,
   enableWritingEcho: true,
   enableWritingEchoSemantic: true,
+  enableSmartSearch: true,
   language: "auto",
   sendHotkey: "ctrl-enter",
   defaultOverviewMode: "heatmap",

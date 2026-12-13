@@ -9089,3 +9089,447 @@ body.is-mobile .memoria-tpl-del {
   width: 34px;
   height: 34px;
 }
+
+/* ================================================================
+ * v0.7.0: 混合搜索 / 卡片原地编辑 / 桌面速记台 / 多规则回顾
+ * 全部沿用 DESIGN.md 的台账细线 + 暖纸色板，浅深两套主题共用同一套语义 token。
+ * ================================================================ */
+
+/* ---------- 混合搜索：模糊命中分区 ---------- */
+.memoria-search-smart-group {
+  margin-top: 4px;
+}
+.memoria-search-smart-head {
+  border-top: 1px solid var(--memoria-border-subtle);
+}
+.memoria-search-smart-head .memoria-day-head-label {
+  color: var(--memoria-text-3);
+  font-size: var(--memoria-font-xs);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.memoria-search-match-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--memoria-border-subtle);
+  border-radius: var(--memoria-radius-xs);
+  background: var(--memoria-surface-3);
+  color: var(--memoria-text-3);
+  font-size: var(--memoria-font-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------- 卡片原地编辑 ---------- */
+/* 编辑框叠在原卡上：正文 / 图片 / 折叠 / 脚标 / 操作全部让位。
+   取消时原卡片 DOM 一个都不销毁，所以这里只做隐藏而不是移除。 */
+.memoria-card.is-inline-editing .memoria-card-body,
+.memoria-card.is-inline-editing .memoria-img-grid,
+.memoria-card.is-inline-editing > .memoria-collapse-toggle,
+.memoria-card.is-inline-editing .memoria-card-foot,
+.memoria-card.is-inline-editing .memoria-card-actions {
+  display: none;
+}
+.memoria-inline-edit {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
+  margin-top: 2px;
+  padding: 8px 10px 10px;
+  background: var(--memoria-surface-3);
+  border-top: 1px solid var(--memoria-border-strong);
+  border-bottom: 1px solid var(--memoria-border-subtle);
+  border-radius: var(--memoria-radius-cell);
+}
+.memoria-inline-edit.is-drag-over {
+  background: var(--memoria-surface-4);
+  border-top-color: var(--memoria-ink-border);
+}
+.memoria-inline-edit-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: var(--memoria-font-xs);
+  font-weight: 600;
+  color: var(--memoria-text-3);
+  letter-spacing: 0.03em;
+}
+.memoria-inline-edit-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memoria-root button.memoria-inline-edit-time,
+.memoria-root button.memoria-inline-edit-escalate {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: auto;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--memoria-radius-xs);
+  background: transparent;
+  box-shadow: none;
+  color: var(--memoria-text-3);
+  font-size: var(--memoria-font-xs);
+  font-weight: 500;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background var(--memoria-motion),
+    border-color var(--memoria-motion),
+    color var(--memoria-motion);
+}
+.memoria-root button.memoria-inline-edit-time:hover,
+.memoria-root button.memoria-inline-edit-escalate:hover {
+  background: var(--memoria-surface-4);
+  border-color: var(--memoria-border-subtle);
+  color: var(--memoria-text-1);
+}
+.memoria-inline-edit-time-icon,
+.memoria-inline-edit-escalate-icon,
+.memoria-inline-edit-save-icon {
+  display: inline-flex;
+  align-items: center;
+}
+.memoria-inline-edit-time-icon .svg-icon,
+.memoria-inline-edit-escalate-icon .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+.memoria-inline-edit-datetime {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--memoria-border);
+  border-radius: var(--memoria-radius-xs);
+  background: var(--memoria-surface-1);
+  color: var(--memoria-text-1);
+  font-family: inherit;
+  font-size: var(--memoria-font-xs);
+  font-variant-numeric: tabular-nums;
+  box-shadow: none;
+}
+.memoria-inline-edit-datetime.memoria-hidden {
+  display: none;
+}
+.memoria-inline-edit-input {
+  display: block;
+  width: 100%;
+  min-height: 72px;
+  max-height: 360px;
+  padding: 6px 8px;
+  border: 1px solid var(--memoria-border);
+  border-radius: var(--memoria-radius-xs);
+  background: var(--memoria-surface-1);
+  color: var(--memoria-text-1);
+  font-family: inherit;
+  font-size: var(--memoria-font-body);
+  line-height: 1.6;
+  resize: none;
+  overflow-y: auto;
+  box-shadow: none;
+  transition: border-color var(--memoria-motion);
+}
+.memoria-inline-edit-input:focus,
+.memoria-inline-edit-input:focus-visible {
+  outline: none;
+  border-color: var(--memoria-ink-border);
+}
+.memoria-inline-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+.memoria-root button.memoria-inline-edit-cancel,
+.memoria-root button.memoria-inline-edit-save {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--memoria-border);
+  border-radius: var(--memoria-radius-xs);
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--memoria-font-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background var(--memoria-motion),
+    border-color var(--memoria-motion),
+    color var(--memoria-motion);
+}
+.memoria-root button.memoria-inline-edit-cancel {
+  color: var(--memoria-text-2);
+}
+.memoria-root button.memoria-inline-edit-cancel:hover {
+  background: var(--memoria-surface-4);
+  color: var(--memoria-text-1);
+}
+.memoria-root button.memoria-inline-edit-save {
+  background: var(--memoria-accent-solid);
+  border-color: var(--memoria-accent-solid);
+  color: var(--memoria-accent-contrast);
+  font-weight: 600;
+}
+.memoria-root button.memoria-inline-edit-save:hover {
+  background: var(--memoria-accent-solid-hover);
+  border-color: var(--memoria-accent-solid-hover);
+  color: var(--memoria-accent-contrast);
+}
+.memoria-root button.memoria-inline-edit-save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.memoria-inline-edit-save-icon .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+/* 窄栏 / 手机：卡片本来就是纵向流，原地编辑框占满整行。 */
+@media (max-width: 820px) {
+  .memoria-inline-edit {
+    grid-column: auto;
+    grid-row: auto;
+    order: 3;
+    width: 100%;
+    margin-top: 4px;
+  }
+}
+.memoria-root.memoria-narrow-panel .memoria-inline-edit,
+body.is-mobile .memoria-inline-edit {
+  grid-column: auto;
+  grid-row: auto;
+  order: 3;
+  width: 100%;
+  margin-top: 4px;
+}
+
+/* ---------- 桌面速记台 ---------- */
+.memoria-quick-capture-modal {
+  width: min(640px, 92vw);
+  gap: 10px;
+  padding: 16px 18px 14px;
+  background: var(--memoria-surface-1);
+  border: 1px solid var(--memoria-border-subtle);
+}
+.memoria-quick-capture-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.memoria-quick-capture-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--memoria-accent-text);
+}
+.memoria-quick-capture-icon .svg-icon {
+  width: 16px;
+  height: 16px;
+}
+.memoria-quick-capture-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--memoria-text-1);
+}
+.memoria-quick-capture-hint {
+  flex-shrink: 0;
+  color: var(--memoria-text-3);
+  font-size: var(--memoria-font-xs);
+}
+.memoria-quick-capture-input {
+  min-height: 120px;
+  max-height: 52vh;
+  padding: 10px 12px;
+  border: 1px solid var(--memoria-border);
+  border-radius: var(--memoria-radius-control);
+  background: var(--memoria-surface-1);
+  color: var(--memoria-text-1);
+  box-shadow: none;
+  transition: border-color var(--memoria-motion);
+}
+.memoria-quick-capture-input:focus,
+.memoria-quick-capture-input:focus-visible {
+  border-color: var(--memoria-ink-border);
+  box-shadow: var(--memoria-focus-shadow);
+}
+.memoria-quick-capture-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--memoria-border-subtle);
+}
+.memoria-quick-capture-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.memoria-quick-capture-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.memoria-quick-capture-actions button {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--memoria-border);
+  border-radius: var(--memoria-radius-xs);
+  background: transparent;
+  box-shadow: none;
+  color: var(--memoria-text-2);
+  font-size: var(--memoria-font-xs);
+  cursor: pointer;
+  transition:
+    background var(--memoria-motion),
+    color var(--memoria-motion);
+}
+.memoria-quick-capture-actions button:hover {
+  background: var(--memoria-surface-4);
+  color: var(--memoria-text-1);
+}
+.memoria-quick-capture-actions button.mod-cta {
+  background: var(--memoria-accent-solid);
+  border-color: var(--memoria-accent-solid);
+  color: var(--memoria-accent-contrast);
+  font-weight: 600;
+}
+.memoria-quick-capture-actions button.mod-cta:hover {
+  background: var(--memoria-accent-solid-hover);
+  border-color: var(--memoria-accent-solid-hover);
+  color: var(--memoria-accent-contrast);
+}
+.memoria-quick-capture-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.memoria-quick-capture-modal.is-drag-over {
+  background: var(--memoria-surface-2);
+  border-color: var(--memoria-ink-border);
+}
+.memoria-quick-capture-modal .memoria-echo-strip {
+  margin-top: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--memoria-border-subtle);
+}
+
+/* ---------- 多规则每日回顾：规则切换条 ---------- */
+.memoria-review-rules {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px 10px;
+}
+.memoria-review-modal .memoria-review-rule,
+.memoria-review-modal .memoria-review-rule-pill {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--memoria-border-subtle);
+  border-radius: var(--memoria-radius-pill);
+  background: transparent;
+  box-shadow: none;
+  color: var(--memoria-text-2);
+  font-size: var(--memoria-font-xs);
+  cursor: pointer;
+  transition:
+    background var(--memoria-motion),
+    border-color var(--memoria-motion),
+    color var(--memoria-motion);
+}
+.memoria-review-modal .memoria-review-rule:hover,
+.memoria-review-modal .memoria-review-rule-pill:hover {
+  background: var(--memoria-surface-4);
+  color: var(--memoria-text-1);
+}
+.memoria-review-modal .memoria-review-rule.is-active,
+.memoria-review-modal .memoria-review-rule-pill.is-active {
+  background: var(--memoria-accent-fill);
+  border-color: var(--memoria-ink-border);
+  color: var(--memoria-accent-on-fill);
+  font-weight: 600;
+}
+.memoria-review-rule-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memoria-review-rule-count {
+  flex-shrink: 0;
+  color: var(--memoria-text-3);
+  font-size: var(--memoria-font-xs);
+  font-variant-numeric: tabular-nums;
+}
+.memoria-review-rule.is-active .memoria-review-rule-count,
+.memoria-review-rule-pill.is-active .memoria-review-rule-count {
+  color: var(--memoria-accent-on-fill);
+}
+.memoria-review-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 手机 / 窄栏：规则条横向滚动，不把弹窗撑高。 */
+@media (max-width: 680px) {
+  .memoria-review-rules {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .memoria-review-rule,
+  .memoria-review-rule-pill {
+    flex-shrink: 0;
+  }
+}
+
+/* ---------- 状态栏入口与启动轻提示 ---------- */
+.memoria-review-statusbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.memoria-review-statusbar.memoria-hidden {
+  display: none;
+}
+.memoria-statusbar-icon {
+  display: inline-flex;
+  align-items: center;
+}
+.memoria-statusbar-icon .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+.memoria-review-reminder {
+  cursor: pointer;
+}

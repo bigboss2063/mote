@@ -22,25 +22,36 @@ import {
   DEFAULT_DAILY_REVIEW,
   RESERVED_TAGS,
   cloneDailyReviewConfig,
+  getReviewRules,
   VIEW_TYPE_MEMORIA,
   VIEW_TYPE_MEMORIA_STATS,
   VIEW_TYPE_MEMORIA_YEAR,
 } from "./types";
 import { MemoStore } from "./store";
-import { extractTags, stripMemoTags } from "./parser";
+import { extractTags, stripMemoTags, fmtDate, fmtTime } from "./parser";
 import { createMainLeaf } from "./workspace";
 import { TagSuggest } from "./tag-suggest";
 import { QuoteSuggest, type QuoteCandidate } from "./quote-suggest";
 import { WikiSuggest } from "./wiki-suggest";
 import { extractImages, renderImageGrid, openLightbox } from "./image-grid";
 import { renderCalendar } from "./calendar";
-import { parseSearchQuery, matchesQuery, SearchQuery, EMPTY_QUERY } from "./search";
+import { parseSearchQuery, SearchQuery, EMPTY_QUERY } from "./search";
+import {
+  HybridSearchController,
+  type HybridSearchResult,
+  type SmartSearchHit,
+} from "./semantic-search";
 import { pickSmartReview } from "./smart-review";
 import {
-  getRemainingReviewCount,
+  getTotalRemainingReviewCount,
   openDailyReviewModal,
   readDailyDeck,
 } from "./daily-review";
+import type { ReviewSyncStore } from "./review-sync";
+import {
+  closeAllInlineEditors,
+  openInlineEditor,
+} from "./inline-edit";
 import { getCurrentLocale, t } from "./i18n";
 import { shouldConvertHtmlToMd, htmlToMarkdown, looksLikeMarkdown } from "./html-to-md";
 import { exportMemos, ExportFormat } from "./export";
@@ -214,6 +225,16 @@ export class MemoriaView extends ItemView {
   private fabEl: HTMLButtonElement | null = null;
   /** v2.0.0: 当前搜索的结构化查询，给 renderMemoCard 高亮用 */
   private currentQuery: SearchQuery = EMPTY_QUERY;
+  /** 混合搜索控制器：同步给精确 + 词法结果，停手后再补一次语义召回。 */
+  private hybridSearch: HybridSearchController | null = null;
+  /** 最近一次搜索实际交给列表的模糊命中（按相关度排序）。 */
+  private searchSmartHits: SmartSearchHit[] = [];
+  /** 最近一次搜索的精确层（回顾预设抽卡与候选池计数都只用这一层）。 */
+  private searchExact: Memo[] = [];
+  /** 已经为哪个关键词排过语义召回：同一个关键词不重复发 embedding 请求。 */
+  private semanticScheduledFor = "";
+  /** 正在原地编辑的 memo 文件；Vim 快捷键据此让路。 */
+  private inlineEditingFile: string | null = null;
   /** v2.0.0: Vim 选中的卡片索引（-1 = 无选中）*/
   private vimSelectedIdx = -1;
   /** v1.4.1: 今日已提示过"满级达成"的日期（yyyy-MM-dd），避免每次刷新都弹 Notice */
@@ -269,6 +290,10 @@ export class MemoriaView extends ItemView {
       manifest?: { dir?: string };
       related?: RelatedService;
       connections?: ConnectionIndex;
+      /** 回顾状态的跨设备同步仓库（没有就退回 localStorage）。 */
+      reviewSync?: ReviewSyncStore;
+      /** 回顾弹窗关闭后刷新桌面状态栏计数（插件没有状态栏时缺省）。 */
+      refreshReviewStatusBar?(): void;
     }
   ) {
     super(leaf);
@@ -378,6 +403,10 @@ export class MemoriaView extends ItemView {
     this.pendingUrlTitleUpdate = null;
     dismissCitationPreview();
     closeAllInlineFollowUps(this.contentEl);
+    closeAllInlineEditors(this.contentEl);
+    this.inlineEditingFile = null;
+    this.hybridSearch?.destroy();
+    this.hybridSearch = null;
     closeActiveTemplateMenu();
     for (const close of [...this.modalClosers]) {
       close();
@@ -468,6 +497,8 @@ export class MemoriaView extends ItemView {
     const doSearch = debounce(() => {
       this.filter.keyword = this.searchEl.value.trim();
       this.pageLimit = this.getInitialPageLimit();
+      // 搜索框清空：挂起的向量请求没必要再回来，直接作废。
+      if (!this.filter.keyword) this.hybridSearch?.cancel();
       this.renderList();
     }, 180);
     this.searchEl.addEventListener("input", doSearch);
@@ -704,6 +735,8 @@ export class MemoriaView extends ItemView {
       ) {
         return;
       }
+      // 原地编辑框开着时（焦点可能落在按钮上），按键归编辑框。
+      if (this.inlineEditingFile) return;
       this.handleVimKey(e);
     });
 
@@ -2249,21 +2282,62 @@ export class MemoriaView extends ItemView {
 
 
 
-  /** 进入编辑模式：把 memo 内容填入输入框
-   *  v1.1.7: 进入前如果输入框有在打的草稿，先保存到 localStorage，退出编辑时恢复
-   *  v1.6.0: 同步把 memo 的时间填入 datetime-local 输入框，允许编辑时一并修改
-   */
+  /** 进入编辑模式：卡片已经挂在列表里就原地编辑，否则退回顶部输入框。
+   *  双击卡片、卡片菜单的「编辑」、Vim 的 Enter 都走这里。 */
   private enterEditMode(memo: Memo): void {
+    const card = this.findMemoCard(memo);
+    if (!card) {
+      this.enterTopEditMode(memo);
+      return;
+    }
+    // 同一时间只开一个原地编辑框：别处开着的先关掉。
+    closeAllInlineEditors(this.listEl);
+    openInlineEditor(card, memo, {
+      app: this.app,
+      memoFolder: this.settings.folder,
+      sendHotkey: this.settings.sendHotkey,
+      autoFetchUrlTitle: this.settings.autoFetchUrlTitle ?? true,
+      collectQuoteCandidates: () => this.collectQuoteCandidates(),
+      onUploadImage: async (file) => {
+        const ext = (file.name.split(".").pop() || "png").toLowerCase();
+        return this.store.saveImageAttachment(await file.arrayBuffer(), ext);
+      },
+      onSave: async (newContent, newDateTime) => {
+        if (newDateTime) {
+          await this.store.editMemoDateTime(memo, newDateTime, newContent);
+        } else {
+          await this.store.editMemo(memo, newContent);
+        }
+      },
+      onEscalateToMain: (draft, newDateTime) => {
+        this.enterTopEditMode(memo, draft, newDateTime);
+      },
+      onStateChange: (editing) => {
+        this.inlineEditingFile = editing ? memo.file : null;
+      },
+    });
+  }
+
+  /** 顶部输入框编辑：卡片没渲染出来、或者用户主动点了「顶部编辑」时用。
+   *  v1.1.7: 进入前如果输入框有在打的草稿，先保存到 localStorage，退出编辑时恢复
+   *  v1.6.0: 同步把 memo 的时间填入 datetime-local 输入框，允许编辑时一并修改 */
+  private enterTopEditMode(
+    memo: Memo,
+    overrideContent?: string,
+    overrideDateTime?: Date
+  ): void {
     // 进入编辑前，把当前未发送草稿存起来（如果有）
     if (this.inputEl.value.trim()) this.saveDraft(this.inputEl.value);
     // 换了输入内容：还在路上的异步标题回填一律作废。
     this.inputSessionId++;
     this.pendingUrlTitleUpdate = null;
     this.editingMemo = memo;
-    this.inputEl.value = memo.content;
+    this.inputEl.value = overrideContent ?? memo.content;
     // v1.6.0: 把 memo 时间填进 datetime input（格式 yyyy-MM-ddTHH:mm，本地时区）
     if (this.editDateTimeEl) {
-      this.editDateTimeEl.value = `${memo.date}T${memo.time}`;
+      this.editDateTimeEl.value = overrideDateTime
+        ? `${fmtDate(overrideDateTime)}T${fmtTime(overrideDateTime)}`
+        : `${memo.date}T${memo.time}`;
     }
     // v2.2.0: 移动端 FAB 模式下，编辑某条卡片时输入框可能是隐藏的，先展开
     if (this.isFabMode()) {
@@ -2985,15 +3059,30 @@ export class MemoriaView extends ItemView {
     // 启动扫描还没跑完时不能抽牌：候选池是空的，会把"今天"锁死成一副空牌。
     const loaded =
       typeof this.store?.isLoaded === "function" ? this.store.isLoaded() : true;
-    const deck = readDailyDeck(undefined, vaultKey);
+    const syncStore = this.plugin?.reviewSync;
+    // 完成对勾要认同步状态：别的设备（或别的规则）今天翻完的牌组只在
+    // _review-state.json 里，localStorage 里压根没有。
+    const hasTodayDeck =
+      loaded &&
+      getReviewRules(config).some((rule) => {
+        const ruleDeck = readDailyDeck(
+          syncStore ? syncStore.asReviewStorage(rule.id) : undefined,
+          vaultKey,
+          rule.id
+        );
+        return Boolean(
+          ruleDeck && ruleDeck.date === todayStr && ruleDeck.files.length > 0
+        );
+      });
     const remaining = loaded
-      ? getRemainingReviewCount(
+      ? getTotalRemainingReviewCount(
           memos,
           config,
           todayStr,
           this.settings.enableSmartReview,
           undefined,
-          vaultKey
+          vaultKey,
+          syncStore
         )
       : 0;
     const btn = parent.createEl("button", {
@@ -3010,12 +3099,7 @@ export class MemoriaView extends ItemView {
         cls: "memoria-daily-review-entry-count",
         text: String(remaining),
       });
-    } else if (
-      loaded &&
-      deck &&
-      deck.date === todayStr &&
-      deck.files.length > 0
-    ) {
+    } else if (hasTodayDeck) {
       setIcon(btn.createSpan({ cls: "memoria-daily-review-entry-done" }), "check");
     }
     btn.addEventListener("click", () => {
@@ -3031,10 +3115,15 @@ export class MemoriaView extends ItemView {
       store: this.store,
       settings: this.settings,
       saveSettings: () => this.plugin.saveSettings(),
-      onClose: () => this.renderSidebar(),
+      onClose: () => {
+        this.renderSidebar();
+        // 弹窗里翻卡不触发 store 变化：侧栏靠这里重绘，状态栏也得跟着走。
+        this.plugin?.refreshReviewStatusBar?.();
+      },
       vaultKey: this.app.vault.getName(),
       sendHotkey: this.settings.sendHotkey,
       onStoreChange: (cb) => this.store.onChange(cb),
+      syncStore: this.plugin?.reviewSync,
       enhanceCardBody: (bodyEl, memo) => {
         this.wrapWideTables(bodyEl);
         this.bindInternalLinks(bodyEl, memo);
@@ -3954,7 +4043,8 @@ export class MemoriaView extends ItemView {
   }
 
   private getReviewFilterPoolCount(): number {
-    return this.applyReviewFilters(this.getBaseFilteredMemos()).length;
+    // 候选池只数精确层，和 getFilteredMemos 里回顾预设实际抽卡的池子保持一致。
+    return this.applyReviewFilters(this.searchExact).length;
   }
 
   private renderReviewToolbar(parent: HTMLElement): void {
@@ -4103,17 +4193,14 @@ export class MemoriaView extends ItemView {
     });
   }
 
+  /**
+   * 关键词之前的结构化候选集：年份 / 指定日期 / 侧栏标签 / 预设视图。
+   *
+   * v2.0.0 的高级搜索语法（`量子 工作室`、`-关键词`、`-#标签`、`after:` / `before:` / `date:`）
+   * 不在这里处理 —— 它由 runSearch 交给混合搜索，两层召回共用同一套结构化硬过滤。
+   */
   private getBaseFilteredMemos(): Memo[] {
     const all = this.store.getAll();
-
-    // v2.0.0: 新的高级搜索语法（兼容旧的"#tag 关键词"）
-    //   - 关键词 AND：`量子 工作室`
-    //   - 排除词：`-关键词`
-    //   - 排除标签：`-#标签`
-    //   - 日期：after:2024-01-01 / before:2024-12-31 / date:2024-05
-    //   - 标签（前缀匹配）：#工作 能命中 #工作/PUBGM项目
-    const query = parseSearchQuery(this.filter.keyword);
-    this.currentQuery = query;
 
     let result = all.filter((memo) => {
       if (this.filter.year && !memo.date.startsWith(this.filter.year))
@@ -4127,13 +4214,6 @@ export class MemoriaView extends ItemView {
             mt === this.filter.tag || mt.startsWith(this.filter.tag + "/")
         );
         if (!hit) return false;
-      }
-
-      // 高级查询匹配（零筛选条件时直接通过）
-      if (
-        !matchesQuery(memo.content, memo.tags, memo.date, query)
-      ) {
-        return false;
       }
       return true;
     });
@@ -4175,25 +4255,53 @@ export class MemoriaView extends ItemView {
     return result;
   }
 
+  /**
+   * 在结构化候选集上跑混合搜索：精确子串命中永远排前面，模糊命中（BM25 词法 +
+   * 语义向量，RRF 融合）接在后面。关键词为空时就是候选集本身。
+   */
+  private runSearch(base: Memo[]): HybridSearchResult {
+    const keyword = this.filter.keyword;
+    this.currentQuery = parseSearchQuery(keyword);
+
+    const controller = this.getHybridSearch();
+    const result = controller.searchSync(keyword, base);
+
+    // 语义召回只在关键词变了才重新发请求：同一个关键词反复重绘不该反复 embedding。
+    if (keyword !== this.semanticScheduledFor) {
+      this.semanticScheduledFor = keyword;
+      controller.scheduleSemantic(keyword, base, () => {
+        // 向量已经进了控制器缓存，下一次 searchSync 会同步带上语义路；
+        // 关键词对不上说明用户已经改口，直接丢弃这次迟到的结果。
+        if (this.filter.keyword !== keyword) return;
+        this.renderList();
+      });
+    }
+    return result;
+  }
 
   private getFilteredMemos(): Memo[] {
-    let result = this.getBaseFilteredMemos();
+    const base = this.getBaseFilteredMemos();
+    const result = this.runSearch(base);
+    this.searchExact = result.exact;
     const todayStr = fmtDateLocal(new Date());
     if (this.filter.preset === "random" || this.filter.preset === "on-this-day") {
-      result = this.applyReviewFilters(result);
-      if (!result.length) return result;
+      // 回顾预设只抽 5 张：再补一层模糊命中只会把牌组搅乱，所以只认精确层。
+      const pool = this.applyReviewFilters(result.exact);
+      this.searchSmartHits = [];
+      if (!pool.length) return pool;
       if (this.settings.enableSmartReview) {
         const todayMemos = this.store.getAll().filter((m) => m.date === todayStr);
-        return pickSmartReview(result, {
-          count: Math.min(5, result.length),
+        return pickSmartReview(pool, {
+          count: Math.min(5, pool.length),
           todayStr,
           todayMemos,
         });
       }
       const seed = this.filter.randomSeed ?? 1;
-      return seededSample(result, Math.min(5, result.length), seed);
+      return seededSample(pool, Math.min(5, pool.length), seed);
     }
-    return result;
+    this.searchSmartHits = result.smart;
+    return result.all;
   }
   private clearConnectionDrawers(): void {
     for (const cleanup of this.connectionDrawerCleanups.values()) {
@@ -4208,6 +4316,9 @@ export class MemoriaView extends ItemView {
     this.clearConnectionDrawers();
     const reopenFollowUps = new Set(this.openFollowUpFiles);
     closeAllInlineFollowUps(this.listEl);
+    // 原地编辑框连同它的三个联想一起销毁，否则列表重建后监听会一直挂着。
+    closeAllInlineEditors(this.contentEl);
+    this.inlineEditingFile = null;
     this.listEl.empty();
     this.childComponent.unload();
     this.childComponent = new Component();
@@ -4313,8 +4424,14 @@ export class MemoriaView extends ItemView {
 
     // 分离置顶笔记和其他笔记
     const visible = memos.slice(0, this.pageLimit);
-    const pinnedMemos = visible.filter((m) => m.isPinned);
-    const normalMemos = visible.filter((m) => !m.isPinned);
+    // 模糊命中走独立分区，不混进日期分组（它们本来就不是"同一天"的阅读流）。
+    const smartFiles = new Set(this.searchSmartHits.map((hit) => hit.memo.file));
+    const smartVisible = this.searchSmartHits.filter((hit) =>
+      visible.includes(hit.memo)
+    );
+    const exactVisible = visible.filter((m) => !smartFiles.has(m.file));
+    const pinnedMemos = exactVisible.filter((m) => m.isPinned);
+    const normalMemos = exactVisible.filter((m) => !m.isPinned);
 
     // 1) 先渲染"置顶"分组（不分日期，所有置顶一起）
     if (pinnedMemos.length) {
@@ -4340,7 +4457,7 @@ export class MemoriaView extends ItemView {
     // 2) 普通笔记按天分组（先统计全量筛选结果中每天的总条数，保证分页时不失真）
     const dayTotalMap = new Map<string, number>();
     for (const m of memos) {
-      if (m.isPinned) continue;
+      if (m.isPinned || smartFiles.has(m.file)) continue;
       dayTotalMap.set(m.date, (dayTotalMap.get(m.date) ?? 0) + 1);
     }
 
@@ -4376,6 +4493,29 @@ export class MemoriaView extends ItemView {
       });
       for (const m of list) {
         this.renderMemoCard(group, m, countsMap.get(m.file) ?? 0, true);
+      }
+    }
+
+    // 3) 模糊命中分区：精确结果之后，用一条档案式细线切开，按相关度排序。
+    if (smartVisible.length > 0) {
+      const smartGroup = this.listEl.createDiv({
+        cls: "memoria-day-group memoria-search-smart-group",
+      });
+      const head = smartGroup.createDiv({
+        cls: "memoria-day-head memoria-search-smart-head",
+      });
+      head.createSpan({
+        cls: "memoria-day-head-label",
+        text: t("search.smartSection", { n: this.searchSmartHits.length }),
+      });
+      for (const hit of smartVisible) {
+        this.renderMemoCard(
+          smartGroup,
+          hit.memo,
+          countsMap.get(hit.memo.file) ?? 0,
+          false,
+          hit
+        );
       }
     }
 
@@ -4484,6 +4624,11 @@ export class MemoriaView extends ItemView {
     prevLimit: number,
     newLimit: number
   ): void {
+    // 模糊命中分区固定在精确分组之后：增量追加会把它拆散，直接整列表重绘。
+    if (this.searchSmartHits.length > 0) {
+      this.renderList();
+      return;
+    }
     // 移除旧的 load-more 提示和 empty
     const oldMore = this.listEl.querySelector(".memoria-load-more");
     oldMore?.remove();
@@ -4628,7 +4773,8 @@ export class MemoriaView extends ItemView {
     parent: HTMLElement,
     memo: Memo,
     connectionCount = 0,
-    inDayGroup = false
+    inDayGroup = false,
+    smartHit?: SmartSearchHit
   ): void {
     const card = parent.createDiv({
       cls:
@@ -4638,6 +4784,7 @@ export class MemoriaView extends ItemView {
         (this.editingMemo === memo ? " is-editing" : ""),
     });
     card.dataset.memoKey = memoCardKey(memo);
+    card.dataset.file = memo.file;
     // Desktop drag selects text; double-click still edits. Mobile keeps native selection.
     card.addEventListener("dblclick", (e) => {
       // 批量模式下双击只应该选文本，绝不能误入编辑模式。
@@ -4864,8 +5011,12 @@ export class MemoriaView extends ItemView {
       // v2.0.0: 搜索高亮 —— 遍历 body 里所有文本节点，把命中关键词包进 <mark>
       //   只在有搜索词时执行，无搜索词时零开销。
       //   放在 bindInternalLinks 后是因为我们不想高亮 <a> 内部（避免破坏链接）。
-      if (this.currentQuery.includeTerms.length > 0) {
-        this.highlightSearchTerms(body, this.currentQuery.includeTerms);
+      //   模糊命中没有逐字命中整个关键词，只高亮真正命中的检索词。
+      const highlightTerms = smartHit
+        ? smartHit.matchedTerms
+        : this.currentQuery.includeTerms;
+      if (highlightTerms.length > 0) {
+        this.highlightSearchTerms(body, highlightTerms);
       }
     }
 
@@ -4876,10 +5027,18 @@ export class MemoriaView extends ItemView {
 
     // Col 2 底部脚标区（标签 + 显式关联 + 触屏/窄栏下的操作栏）
     const visibleTags = tags.filter((tag) => !RESERVED_TAGS.has(tag));
-    const hasFooterMeta = visibleTags.length > 0 || connectionCount > 0;
+    const hasFooterMeta =
+      visibleTags.length > 0 || connectionCount > 0 || Boolean(smartHit);
     const foot = card.createDiv({
       cls: "memoria-card-foot" + (hasFooterMeta ? "" : " is-actions-only"),
     });
+    if (smartHit) {
+      // 命中来源角标：安静的小字标签，说明这条为什么出现在精确结果之外。
+      foot.createSpan({
+        cls: "memoria-search-match-badge",
+        text: t(`search.badge.${smartHit.kind}`),
+      });
+    }
     if (visibleTags.length) {
       const tagRow = foot.createDiv({ cls: "memoria-card-tags" });
       for (const tagName of visibleTags) {
@@ -5436,6 +5595,27 @@ export class MemoriaView extends ItemView {
     return this.fallbackRelated;
   }
 
+  /** 混合搜索控制器：懒建，视图关闭时销毁（丢弃挂起的向量请求与缓存）。 */
+  private getHybridSearch(): HybridSearchController {
+    if (!this.hybridSearch) {
+      this.hybridSearch = new HybridSearchController({
+        isSmartEnabled: () => this.settings.enableSmartSearch !== false,
+        isSemanticEnabled: () =>
+          Boolean(
+            this.settings.aiEnabled &&
+              this.settings.aiConsent &&
+              this.settings.aiEmbeddingModel?.trim()
+          ),
+        getLexicalIndex: () => this.getRelatedService().getLexicalIndex(),
+        getVectors: () => this.getRelatedService().getSemanticIndex().vectors(),
+        ensureSemanticLoaded: () =>
+          this.getRelatedService().ensureSemanticLoaded(),
+        embedQuery: (text) => this.getRelatedService().embedDraft(text),
+      });
+    }
+    return this.hybridSearch;
+  }
+
   private closeConnectionsDrawer(card: HTMLElement, memoFile: string): void {
     const cleanup = this.connectionDrawerCleanups.get(card);
     if (cleanup) {
@@ -5985,7 +6165,8 @@ export class MemoriaView extends ItemView {
   private getInsightScopeMemos(): Memo[] {
     const isReview =
       this.filter.preset === "random" || this.filter.preset === "on-this-day";
-    if (isReview) return this.applyReviewFilters(this.getBaseFilteredMemos());
+    // 回顾预设下洞察的范围是整个候选池（不是抽出来的 5 张），且只算精确层。
+    if (isReview) return this.applyReviewFilters(this.searchExact);
     return this.getFilteredMemos();
   }
 
