@@ -834,6 +834,14 @@ const zhCN: Dict = {
   "batch.needTwo": "至少选择 2 条笔记才能合并",
   "batch.nothingSelected": "请先选择笔记",
   "batch.failed": "批量操作失败：{msg}",
+  // 混合搜索（精确 + 词法 + 语义）
+  "search.smartSection": "相关匹配（{n}）",
+  "search.badge.semantic": "语义相关",
+  "search.badge.lexical": "模糊匹配",
+  "search.badge.hybrid": "语义 + 词法",
+  "search.semanticPending": "正在进行语义检索…",
+  "settings.smartSearch.name": "智能搜索（词法 + 语义）",
+  "settings.smartSearch.desc": "主搜索框在精确匹配之外，自动补充模糊词法与语义向量（需配置嵌入模型）相关结果",
 };
 
 /** 英文词典（国际化基线） */
@@ -1646,6 +1654,14 @@ const enUS: Dict = {
   "batch.needTwo": "Select at least 2 notes to merge",
   "batch.nothingSelected": "Select some notes first",
   "batch.failed": "Batch action failed: {msg}",
+  // Hybrid search (exact + lexical + semantic)
+  "search.smartSection": "Related matches ({n})",
+  "search.badge.semantic": "Semantic",
+  "search.badge.lexical": "Fuzzy",
+  "search.badge.hybrid": "Semantic & lexical",
+  "search.semanticPending": "Searching semantically...",
+  "settings.smartSearch.name": "Smart search (lexical + semantic)",
+  "settings.smartSearch.desc": "Augment exact search in the main search bar with BM25 fuzzy matches and semantic vector recall (when embeddings are configured)",
 };
 
 let currentDict: Dict = zhCN;
