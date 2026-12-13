@@ -25,7 +25,7 @@
 import { Memo } from "./types";
 
 /** localStorage key：最近展示过的 memo 文件路径列表 */
-const RECENT_SHOWN_KEY = "memoria:smart-review:recent";
+export const RECENT_SHOWN_KEY = "memoria:smart-review:recent";
 const RECENT_SHOWN_MAX = 30; // 保留最近 30 条曾展示过的，超出 FIFO
 
 export interface SmartReviewOptions {
@@ -35,6 +35,13 @@ export interface SmartReviewOptions {
   todayStr: string;
   /** 今日已写的 memos（用于算"主题回响"） */
   todayMemos: Memo[];
+  /**
+   * 外部注入的"最近展示过"列表（新的在前）。传入后不再读 localStorage，
+   * 跨设备同步的回顾状态就从这里来。
+   */
+  recentShown?: string[];
+  /** 外部注入的写入回调：只收到本次新挑出的路径。传入后不再写 localStorage。 */
+  onRecordShown?: (files: string[]) => void;
 }
 
 /** 从 memos 池中挑出 N 条最值得回顾的 */
@@ -56,8 +63,8 @@ export function pickSmartReview(
   const todayTags = new Set<string>();
   for (const m of todayMemos) for (const t of m.tags) todayTags.add(t);
 
-  // 最近展示过的 id 集合（从 localStorage 读）
-  const recentShown = loadRecentShown();
+  // 最近展示过的 id 集合（外部注入优先，否则读 localStorage）
+  const recentShown = opts.recentShown ?? loadRecentShown();
 
   // 用 Unix timestamp 计算每条的"距今天数"
   const nowTs = Date.now();
@@ -98,8 +105,12 @@ export function pickSmartReview(
   const picked = scored.slice(0, count).map((s) => s.memo);
 
   // 更新 "最近展示过" 列表
-  const newShown = [...picked.map(memoId), ...recentShown];
-  saveRecentShown(newShown.slice(0, RECENT_SHOWN_MAX));
+  if (opts.onRecordShown) {
+    opts.onRecordShown(picked.map(memoId));
+  } else {
+    const newShown = [...picked.map(memoId), ...recentShown];
+    saveRecentShown(newShown.slice(0, RECENT_SHOWN_MAX));
+  }
 
   return picked;
 }

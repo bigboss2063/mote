@@ -27,6 +27,43 @@ async function load() {
 
 const review = await load();
 
+/** 再打包一份任意入口，并返回它跑起来的沙箱（弹窗测试要往里塞 DOM）。 */
+async function loadEntry(entry, extra = {}) {
+  const bundle = await build({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "cjs",
+    external: ["obsidian"],
+  });
+  const module = { exports: {} };
+  const sandbox = {
+    module,
+    exports: module.exports,
+    require: () => obsidianStub(),
+    console,
+    setTimeout,
+    clearTimeout,
+    ...extra,
+  };
+  vm.runInNewContext(bundle.outputFiles[0].text, sandbox);
+  return { exports: module.exports, sandbox };
+}
+
+const types = (await loadEntry("src/types.ts")).exports;
+
+const syncModule = (
+  await loadEntry("src/review-sync.ts", {
+    require: () => obsidianStub({ normalizePath: (p) => String(p).replace(/\/$/, "") }),
+    window: {
+      setTimeout,
+      clearTimeout,
+      localStorage: { getItem: () => null, setItem: () => {} },
+    },
+  })
+).exports;
+
 const TODAY = "2026-12-12";
 
 const memo = (file, date, tags = []) => ({
@@ -483,4 +520,620 @@ test("archiving appends a new list instead of mutating the config in place", () 
   const twice = review.withArchivedFile(after, "Mote/2026/a.md");
   assert.deepEqual(plain(twice.archivedFiles), ["Mote/2026/a.md"]);
   assert.notEqual(twice.archivedFiles, after.archivedFiles);
+});
+
+// ================= 多规则 =================
+
+const rule = (overrides = {}) => ({
+  id: "default",
+  name: "",
+  count: 5,
+  minAgeDays: 14,
+  includeTags: [],
+  excludeTags: [],
+  ...overrides,
+});
+
+const multiRuleConfig = (rules, activeRuleId, overrides = {}) =>
+  config({ rules, activeRuleId, ...overrides });
+
+test("two rules keep independent decks and reviewed state on the same day", () => {
+  const storage = memoryStorage();
+  const memos = [
+    memo("Mote/2026/work.md", daysBefore(30), ["工作"]),
+    memo("Mote/2026/read.md", daysBefore(40), ["阅读"]),
+  ];
+  const work = rule({ id: "work", name: "工作", count: 1, includeTags: ["工作"] });
+  const reading = rule({ id: "reading", name: "读书摘录", count: 1, includeTags: ["阅读"] });
+  const cfg = multiRuleConfig([work, reading], "work");
+
+  const workDeck = review.getOrCreateDailyDeck(
+    memos,
+    types.reviewConfigForRule(cfg, work),
+    TODAY,
+    false,
+    storage,
+    undefined,
+    "work"
+  );
+  const readingDeck = review.getOrCreateDailyDeck(
+    memos,
+    types.reviewConfigForRule(cfg, reading),
+    TODAY,
+    false,
+    storage,
+    undefined,
+    "reading"
+  );
+
+  assert.deepEqual(plain(workDeck.files), ["Mote/2026/work.md"]);
+  assert.deepEqual(plain(readingDeck.files), ["Mote/2026/read.md"]);
+
+  review.markCardReviewed("Mote/2026/work.md", TODAY, storage, undefined, "work");
+  assert.deepEqual(
+    plain(review.readDailyDeck(storage, undefined, "work").reviewedFiles),
+    ["Mote/2026/work.md"]
+  );
+  assert.deepEqual(
+    plain(review.readDailyDeck(storage, undefined, "reading").reviewedFiles),
+    []
+  );
+});
+
+test("the default rule keeps using the legacy deck key so today's deck survives", () => {
+  const storage = memoryStorage();
+  const memos = [memo("Mote/2026/a.md", daysBefore(30))];
+  review.getOrCreateDailyDeck(
+    memos,
+    config({ count: 1 }),
+    TODAY,
+    false,
+    storage,
+    undefined,
+    "default"
+  );
+  assert.ok(storage.data.has("mote:daily-review:v1"));
+  assert.equal(
+    review.readDailyDeck(storage, undefined, "default").files.length,
+    1
+  );
+
+  review.getOrCreateDailyDeck(
+    memos,
+    config({ count: 1 }),
+    TODAY,
+    false,
+    storage,
+    undefined,
+    "reading"
+  );
+  assert.ok(storage.data.has("mote:daily-review:v1:rule:reading"));
+});
+
+test("per-rule and total remaining counts", () => {
+  const storage = memoryStorage();
+  const memos = [
+    memo("Mote/2026/work.md", daysBefore(30), ["工作"]),
+    memo("Mote/2026/read.md", daysBefore(40), ["阅读"]),
+  ];
+  const work = rule({ id: "work", count: 1, includeTags: ["工作"] });
+  const reading = rule({ id: "reading", count: 1, includeTags: ["阅读"] });
+  const cfg = multiRuleConfig([work, reading], "work");
+
+  assert.equal(
+    review.getRuleRemainingCount(memos, cfg, work, TODAY, false, storage),
+    1
+  );
+  assert.equal(
+    review.getTotalRemainingReviewCount(memos, cfg, TODAY, false, storage),
+    2
+  );
+
+  review.markCardReviewed("Mote/2026/work.md", TODAY, storage, undefined, "work");
+  assert.equal(
+    review.getRuleRemainingCount(memos, cfg, work, TODAY, false, storage),
+    0
+  );
+  assert.equal(
+    review.getTotalRemainingReviewCount(memos, cfg, TODAY, false, storage),
+    1
+  );
+});
+
+// ================= 配置迁移 =================
+
+test("a legacy single-rule config still yields exactly one default rule", () => {
+  const legacy = config({ count: 8, minAgeDays: 30, includeTags: ["工作"] });
+  const cloned = types.cloneDailyReviewConfig(legacy);
+
+  // 老调用方拿到的还是那六个字段，一个不多。
+  assert.deepEqual(plain(cloned), plain(legacy));
+
+  const rules = types.getReviewRules(cloned);
+  assert.equal(rules.length, 1);
+  assert.equal(rules[0].id, types.DEFAULT_REVIEW_RULE_ID);
+  assert.equal(rules[0].name, "");
+  assert.equal(rules[0].count, 8);
+  assert.equal(rules[0].minAgeDays, 30);
+  assert.deepEqual(plain(rules[0].includeTags), ["工作"]);
+  assert.equal(types.getActiveReviewRule(cloned).id, types.DEFAULT_REVIEW_RULE_ID);
+});
+
+test("cloneDailyReviewConfig keeps configured rules and repairs a stale activeRuleId", () => {
+  const cloned = types.cloneDailyReviewConfig({
+    ...config(),
+    rules: [
+      { id: "reading", name: "读书摘录", count: 3, minAgeDays: 7, includeTags: ["阅读"], excludeTags: [] },
+      { id: "", name: 42, count: "x", minAgeDays: null, includeTags: "no", excludeTags: [1] },
+    ],
+    activeRuleId: "gone",
+    remindOnStartup: false,
+  });
+
+  assert.equal(cloned.rules.length, 2);
+  assert.equal(cloned.rules[0].id, "reading");
+  assert.equal(cloned.rules[1].id, "rule-2");
+  assert.equal(cloned.rules[1].name, "");
+  assert.equal(cloned.rules[1].count, types.DEFAULT_DAILY_REVIEW.count);
+  assert.deepEqual(plain(cloned.rules[1].excludeTags), []);
+  assert.equal(cloned.activeRuleId, "reading");
+  assert.equal(cloned.remindOnStartup, false);
+});
+
+test("withReviewRules syncs the top-level fields to the active rule", () => {
+  const base = config({ count: 5, minAgeDays: 14 });
+  const next = types.withReviewRules(
+    base,
+    [
+      rule({ id: "reading", name: "读书摘录", count: 3, minAgeDays: 7, includeTags: ["阅读"] }),
+      rule({ id: "work", count: 8, minAgeDays: 30, includeTags: ["工作"] }),
+    ],
+    "work"
+  );
+
+  assert.equal(next.activeRuleId, "work");
+  assert.equal(next.count, 8);
+  assert.equal(next.minAgeDays, 30);
+  assert.deepEqual(plain(next.includeTags), ["工作"]);
+  // 至少保留一条规则：传空数组也不会把回顾功能清空。
+  const guarded = types.withReviewRules(base, [], "work");
+  assert.equal(guarded.rules.length, 1);
+  assert.equal(guarded.activeRuleId, types.DEFAULT_REVIEW_RULE_ID);
+});
+
+// ================= 跨设备同步的牌组 =================
+
+const vaultFile = (initial = null) => {
+  let content = initial;
+  return {
+    readFile: async () => content,
+    writeFile: async (data) => {
+      content = data;
+    },
+    get state() {
+      return content === null ? null : JSON.parse(content);
+    },
+  };
+};
+
+const newSyncStore = (file) =>
+  new syncModule.ReviewSyncStore({
+    readFile: file.readFile,
+    writeFile: file.writeFile,
+    fallbackStorage: memoryStorage(),
+    flushDelayMs: 5,
+  });
+
+test("a synced deck survives a reload and merges progress from a second device", async () => {
+  const file = vaultFile(null);
+  const phone = newSyncStore(file);
+  await phone.load([], undefined);
+
+  const memos = [
+    memo("Mote/2026/a.md", daysBefore(30)),
+    memo("Mote/2026/b.md", daysBefore(40)),
+  ];
+  const deck = review.getOrCreateDailyDeck(
+    memos,
+    config({ count: 2 }),
+    TODAY,
+    false,
+    phone.asReviewStorage("default"),
+    undefined,
+    "default",
+    phone
+  );
+  assert.equal(deck.files.length, 2);
+  review.markCardReviewed(
+    deck.files[0],
+    TODAY,
+    phone.asReviewStorage("default"),
+    undefined,
+    "default"
+  );
+  await phone.flush();
+
+  const desktop = newSyncStore(file);
+  await desktop.load([], undefined);
+  const desktopDeck = review.readDailyDeck(
+    desktop.asReviewStorage("default"),
+    undefined,
+    "default"
+  );
+  assert.deepEqual(plain(desktopDeck.files).sort(), plain(deck.files).sort());
+  assert.deepEqual(plain(desktopDeck.reviewedFiles), [deck.files[0]]);
+
+  // 桌面端看了另一张卡：合并之后两台设备的进度都在。
+  review.markCardReviewed(
+    deck.files[1],
+    TODAY,
+    desktop.asReviewStorage("default"),
+    undefined,
+    "default"
+  );
+  await desktop.flush();
+  await phone.reloadFromDisk();
+
+  assert.deepEqual(
+    plain(
+      review.readDailyDeck(phone.asReviewStorage("default"), undefined, "default")
+        .reviewedFiles
+    ).sort(),
+    plain(deck.files).sort()
+  );
+});
+
+test("archived files kept in the sync store never come back into the pool", async () => {
+  const file = vaultFile(null);
+  const store = newSyncStore(file);
+  await store.load([], undefined);
+  store.addArchivedFile("Mote/2026/a.md");
+
+  const memos = [
+    memo("Mote/2026/a.md", daysBefore(30)),
+    memo("Mote/2026/b.md", daysBefore(40)),
+  ];
+  const scoped = {
+    ...config({ count: 2 }),
+    archivedFiles: store.getArchivedFiles(),
+  };
+  const deck = review.getOrCreateDailyDeck(
+    memos,
+    scoped,
+    TODAY,
+    false,
+    store.asReviewStorage("default"),
+    undefined,
+    "default",
+    store
+  );
+  assert.deepEqual(plain(deck.files), ["Mote/2026/b.md"]);
+
+  await store.flush();
+  assert.deepEqual(plain(file.state.archivedFiles), ["Mote/2026/a.md"]);
+});
+
+// ================= 弹窗：规则切换与管理 =================
+
+class El {
+  constructor(tag = "div") {
+    this.tag = tag;
+    this.children = [];
+    this.classes = new Set();
+    this.attrs = {};
+    this.listeners = new Map();
+    this.style = {};
+    this.text = "";
+    this.value = "";
+    this.disabled = false;
+  }
+  addClass(...names) {
+    for (const name of names) this.classes.add(name);
+  }
+  toggleClass(name, on) {
+    if (on) this.classes.add(name);
+    else this.classes.delete(name);
+  }
+  createDiv(opts) {
+    return this.createEl("div", opts);
+  }
+  createSpan(opts) {
+    return this.createEl("span", opts);
+  }
+  createEl(tag, opts = {}) {
+    const child = new El(tag);
+    if (opts.cls) {
+      for (const name of String(opts.cls).split(/\s+/)) {
+        if (name) child.classes.add(name);
+      }
+    }
+    if (opts.text !== undefined) child.text = String(opts.text);
+    if (opts.attr) Object.assign(child.attrs, opts.attr);
+    this.children.push(child);
+    return child;
+  }
+  appendChild(child) {
+    this.children.push(child);
+    return child;
+  }
+  empty() {
+    this.children = [];
+  }
+  setText(text) {
+    this.text = String(text);
+  }
+  setAttr(name, value) {
+    this.attrs[name] = value;
+  }
+  addEventListener(name, callback) {
+    this.listeners.set(name, callback);
+  }
+  removeEventListener(name) {
+    this.listeners.delete(name);
+  }
+  click() {
+    const handler = this.listeners.get("click");
+    if (handler) handler({});
+  }
+  remove() {}
+  focus() {}
+  closest() {
+    return null;
+  }
+}
+
+function findAll(el, predicate, acc = []) {
+  for (const child of el.children) {
+    if (predicate(child)) acc.push(child);
+    findAll(child, predicate, acc);
+  }
+  return acc;
+}
+
+const byClass = (el, cls) => findAll(el, (node) => node.classes.has(cls));
+
+const textOf = (el) =>
+  [el.text, ...el.children.map(textOf)].filter(Boolean).join(" ");
+
+const fmtLocal = (date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
+    date.getDate()
+  ).padStart(2, "0")}`;
+
+const realDaysBefore = (n) => {
+  const date = new Date();
+  date.setDate(date.getDate() - n);
+  return fmtLocal(date);
+};
+
+async function modalFixture(overrides = {}, syncStore = undefined) {
+  const dom = {
+    body: new El("body"),
+    listeners: new Map(),
+    createElement: (tag) => new El(tag),
+    addEventListener(name, callback) {
+      dom.listeners.set(name, callback);
+    },
+    removeEventListener(name) {
+      dom.listeners.delete(name);
+    },
+  };
+  const { exports: mod } = await loadEntry("src/daily-review.ts", {
+    require: () =>
+      obsidianStub({
+        Component: class {
+          load() {}
+          unload() {}
+        },
+        MarkdownRenderer: { render: () => Promise.resolve() },
+        Notice: class {},
+        setIcon: () => {},
+        normalizePath: (p) => String(p).replace(/\/$/, ""),
+      }),
+    window: { setTimeout, clearTimeout, localStorage: memoryStorage() },
+    activeDocument: dom,
+  });
+
+  const memos = [
+    memo("Mote/2026/work.md", realDaysBefore(30), ["工作"]),
+    memo("Mote/2026/read.md", realDaysBefore(40), ["阅读"]),
+  ];
+  const settings = {
+    enableSmartReview: false,
+    dailyReview: {
+      ...config({ count: 1, minAgeDays: 1 }),
+      rules: [
+        rule({ id: "default", count: 1, minAgeDays: 1, includeTags: ["工作"] }),
+        rule({
+          id: "reading",
+          name: "读书摘录",
+          count: 1,
+          minAgeDays: 1,
+          includeTags: ["阅读"],
+        }),
+      ],
+      activeRuleId: "default",
+    },
+    ...overrides,
+  };
+  let saves = 0;
+  const handle = mod.openDailyReviewModal({
+    app: {},
+    store: {
+      getAll: () => memos,
+      addMemo: async () => {},
+      editMemo: async () => {},
+      toggleStarred: async () => {},
+      notifyChange() {},
+    },
+    settings,
+    saveSettings: async () => {
+      saves++;
+    },
+    syncStore,
+  });
+
+  const backdrop = dom.body.children[0];
+  return {
+    mod,
+    settings,
+    memos,
+    handle,
+    backdrop,
+    get saves() {
+      return saves;
+    },
+    rulesBar: byClass(backdrop, "memoria-review-rules")[0],
+    stage: byClass(backdrop, "memoria-review-stage")[0],
+    settingsPanel: byClass(backdrop, "memoria-review-settings")[0],
+    actions: byClass(backdrop, "memoria-dr-actions")[0],
+  };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("the modal shows a rule switcher only when more than one rule exists", async () => {
+  const single = await modalFixture({
+    dailyReview: {
+      ...config({ count: 1, minAgeDays: 1 }),
+      rules: [rule({ count: 1, minAgeDays: 1, includeTags: ["工作"] })],
+      activeRuleId: "default",
+    },
+  });
+  assert.equal(single.rulesBar.style.display, "none");
+  single.handle.close();
+
+  const multi = await modalFixture();
+  assert.equal(multi.rulesBar.style.display, "");
+  const buttons = multi.rulesBar.children;
+  assert.equal(buttons.length, 2);
+  assert.ok(textOf(buttons[0]).includes("默认回顾"));
+  assert.ok(textOf(buttons[1]).includes("读书摘录"));
+  assert.ok(buttons[0].classes.has("is-active"));
+  multi.handle.close();
+});
+
+test("switching rules in the modal re-renders the cards of that rule", async () => {
+  const fixture = await modalFixture();
+  assert.ok(textOf(fixture.stage).includes(realDaysBefore(30)));
+
+  fixture.rulesBar.children[1].click();
+
+  assert.equal(fixture.settings.dailyReview.activeRuleId, "reading");
+  assert.ok(textOf(fixture.stage).includes(realDaysBefore(40)));
+  assert.ok(fixture.rulesBar.children[1].classes.has("is-active"));
+  fixture.handle.close();
+});
+
+test("adding and deleting rules in the modal always leaves at least one rule", async () => {
+  const fixture = await modalFixture();
+  const settingsBtn = byClass(fixture.backdrop, "memoria-review-icon-btn")[1];
+  const inputs = findAll(fixture.settingsPanel, (node) => node.tag === "input");
+  const buttons = findAll(fixture.settingsPanel, (node) => node.tag === "button");
+  const [nameInput] = inputs;
+  const addBtn = buttons.find((btn) => textOf(btn) === "新建规则");
+  const deleteBtn = buttons.find((btn) => textOf(btn) === "删除规则");
+  const applyBtn = byClass(fixture.settingsPanel, "memoria-review-apply")[0];
+
+  settingsBtn.click();
+  assert.equal(deleteBtn.disabled, false);
+
+  // 改名 + 应用：写回的是激活规则，顶层字段跟着同步。
+  nameInput.value = "核心原则";
+  applyBtn.click();
+  await tick();
+  assert.equal(fixture.settings.dailyReview.rules[0].name, "核心原则");
+  assert.equal(fixture.settings.dailyReview.count, 1);
+
+  addBtn.click();
+  await tick();
+  assert.equal(fixture.settings.dailyReview.rules.length, 3);
+  assert.equal(fixture.settings.dailyReview.activeRuleId, fixture.settings.dailyReview.rules[2].id);
+  assert.equal(fixture.rulesBar.children.length, 3);
+
+  deleteBtn.click();
+  await tick();
+  assert.equal(fixture.settings.dailyReview.rules.length, 2);
+
+  settingsBtn.click();
+  deleteBtn.click();
+  await tick();
+  assert.equal(fixture.settings.dailyReview.rules.length, 1);
+
+  settingsBtn.click();
+  assert.equal(deleteBtn.disabled, true);
+  deleteBtn.click();
+  await tick();
+  assert.equal(fixture.settings.dailyReview.rules.length, 1);
+  assert.ok(fixture.saves > 0);
+  fixture.handle.close();
+});
+
+test("the startup reminder helper gates on remaining cards, the switch and the day", async () => {
+  const file = vaultFile(null);
+  const syncStore = newSyncStore(file);
+  await syncStore.load([], undefined);
+
+  const memos = [
+    memo("Mote/2026/a.md", daysBefore(30)),
+    memo("Mote/2026/b.md", daysBefore(40)),
+  ];
+  const remaining = review.getRemainingReviewCount(
+    memos,
+    config({ count: 2 }),
+    TODAY,
+    false,
+    syncStore.asReviewStorage("default"),
+    undefined,
+    "default",
+    syncStore
+  );
+  assert.equal(remaining, 2);
+
+  assert.equal(
+    review.shouldShowDailyReviewReminder(syncStore, TODAY, remaining, true),
+    true
+  );
+  assert.equal(
+    review.shouldShowDailyReviewReminder(syncStore, TODAY, remaining, false),
+    false
+  );
+  assert.equal(
+    review.shouldShowDailyReviewReminder(syncStore, TODAY, 0, true),
+    false
+  );
+
+  review.markDailyReviewReminded(syncStore, TODAY);
+  assert.equal(
+    review.shouldShowDailyReviewReminder(syncStore, TODAY, remaining, true),
+    false
+  );
+  assert.equal(
+    review.shouldShowDailyReviewReminder(syncStore, "2026-12-13", remaining, true),
+    true
+  );
+});
+
+test("archiving a card in the modal records it in the sync store too", async () => {
+  const file = vaultFile(null);
+  const syncStore = newSyncStore(file);
+  await syncStore.load([], undefined);
+
+  const fixture = await modalFixture({}, syncStore);
+  const archiveBtn = findAll(
+    fixture.actions,
+    (node) => node.tag === "button" && node.classes.has("is-danger")
+  )[0];
+  assert.ok(archiveBtn, "底部操作栏里应该有「不再回顾」按钮");
+
+  archiveBtn.click();
+  await tick();
+
+  assert.deepEqual(plain(syncStore.getArchivedFiles()), ["Mote/2026/work.md"]);
+  assert.deepEqual(plain(fixture.settings.dailyReview.archivedFiles), [
+    "Mote/2026/work.md",
+  ]);
+  await syncStore.flush();
+  assert.deepEqual(plain(file.state.archivedFiles), ["Mote/2026/work.md"]);
+  fixture.handle.close();
 });

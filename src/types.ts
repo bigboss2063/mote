@@ -33,11 +33,25 @@ export interface MemoTarget {
   file: string;
 }
 
+/** 每日回顾的一条抽卡规则：每条规则在同一天有自己独立的一副牌。 */
+export interface DailyReviewRule {
+  id: string;
+  /** 空串表示「默认回顾」，由界面按当前语言显示。 */
+  name: string;
+  count: number;
+  minAgeDays: number;
+  includeTags: string[];
+  excludeTags: string[];
+}
+
+/** 默认规则 id：沿用老版本 localStorage 里的牌组 key，老用户今天的牌不会丢。 */
+export const DEFAULT_REVIEW_RULE_ID = "default";
+
 /** 沉浸式每日回顾：每天抽一批旧笔记，逐条翻看。 */
 export interface DailyReviewConfig {
   /** 侧栏是否显示每日回顾入口 */
   enabled: boolean;
-  /** 每批抽几条 */
+  /** 每批抽几条（始终与当前激活的规则保持同步） */
   count: number;
   /** 至少多少天以前的笔记才进入候选池 */
   minAgeDays: number;
@@ -47,6 +61,12 @@ export interface DailyReviewConfig {
   excludeTags: string[];
   /** 用户点「不再回顾」后忽略的笔记文件路径 */
   archivedFiles: string[];
+  /** 多规则牌组；缺省时 getReviewRules 会按顶层字段合成一条默认规则。 */
+  rules?: DailyReviewRule[];
+  /** 当前激活的规则 id。 */
+  activeRuleId?: string;
+  /** 启动时是否轻提示一次（缺省视为开启）。 */
+  remindOnStartup?: boolean;
 }
 
 export const DEFAULT_DAILY_REVIEW: DailyReviewConfig = {
@@ -58,21 +78,62 @@ export const DEFAULT_DAILY_REVIEW: DailyReviewConfig = {
   archivedFiles: [],
 };
 
-/** 数组永远新建，保证 DEFAULT_DAILY_REVIEW 的常量数组不会被调用方就地改写。 */
+function pickNumber(value: unknown, fallback: number, min: number): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(min, value)
+    : fallback;
+}
+
+function pickTags(value: unknown, fallback: string[]): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [...fallback];
+}
+
+function cloneReviewRule(raw: unknown, index: number): DailyReviewRule | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const src = raw as Partial<DailyReviewRule>;
+  const id =
+    typeof src.id === "string" && src.id.trim() !== ""
+      ? src.id.trim()
+      : `rule-${index + 1}`;
+  return {
+    id,
+    name: typeof src.name === "string" ? src.name : "",
+    count: pickNumber(src.count, DEFAULT_DAILY_REVIEW.count, 1),
+    minAgeDays: pickNumber(src.minAgeDays, DEFAULT_DAILY_REVIEW.minAgeDays, 0),
+    includeTags: pickTags(src.includeTags, []),
+    excludeTags: pickTags(src.excludeTags, []),
+  };
+}
+
+/** 畸形 / 重复的规则列表清洗成可用的；一条都不剩就返回 null。 */
+function normalizeReviewRules(raw: unknown): DailyReviewRule[] | null {
+  if (!Array.isArray(raw)) return null;
+  const rules: DailyReviewRule[] = [];
+  const seen = new Set<string>();
+  raw.forEach((item, index) => {
+    const rule = cloneReviewRule(item, index);
+    if (!rule) return;
+    let id = rule.id;
+    for (let n = 2; seen.has(id); n++) id = `${rule.id}-${n}`;
+    seen.add(id);
+    rules.push({ ...rule, id });
+  });
+  return rules.length > 0 ? rules : null;
+}
+
+/**
+ * 数组永远新建，保证 DEFAULT_DAILY_REVIEW 的常量数组不会被调用方就地改写。
+ * 新增的 rules / activeRuleId / remindOnStartup 只在原值存在时才出现，
+ * 老配置（和依赖老形状的调用方）拿到的仍是原来那六个字段。
+ */
 export function cloneDailyReviewConfig(
   raw?: Partial<DailyReviewConfig> | null,
 ): DailyReviewConfig {
   const src: Partial<DailyReviewConfig> =
     raw && typeof raw === "object" ? raw : {};
-  const pickNumber = (value: unknown, fallback: number, min: number): number =>
-    typeof value === "number" && Number.isFinite(value)
-      ? Math.max(min, value)
-      : fallback;
-  const pickTags = (value: unknown, fallback: string[]): string[] =>
-    Array.isArray(value)
-      ? value.filter((item): item is string => typeof item === "string")
-      : [...fallback];
-  return {
+  const config: DailyReviewConfig = {
     enabled:
       typeof src.enabled === "boolean"
         ? src.enabled
@@ -83,6 +144,93 @@ export function cloneDailyReviewConfig(
     excludeTags: pickTags(src.excludeTags, DEFAULT_DAILY_REVIEW.excludeTags),
     archivedFiles: pickTags(src.archivedFiles, DEFAULT_DAILY_REVIEW.archivedFiles),
   };
+  const rules = normalizeReviewRules(src.rules);
+  if (rules) {
+    const wanted =
+      typeof src.activeRuleId === "string" ? src.activeRuleId : "";
+    config.rules = rules;
+    config.activeRuleId = rules.some((rule) => rule.id === wanted)
+      ? wanted
+      : rules[0].id;
+  }
+  if (typeof src.remindOnStartup === "boolean") {
+    config.remindOnStartup = src.remindOnStartup;
+  }
+  return config;
+}
+
+/** 规则列表；没有配置过规则时按顶层字段合成一条默认规则。永远返回新对象。 */
+export function getReviewRules(
+  config?: Partial<DailyReviewConfig> | null,
+): DailyReviewRule[] {
+  const src: Partial<DailyReviewConfig> =
+    config && typeof config === "object" ? config : {};
+  const rules = normalizeReviewRules(src.rules);
+  if (rules) return rules;
+  return [
+    {
+      id: DEFAULT_REVIEW_RULE_ID,
+      name: "",
+      count: pickNumber(src.count, DEFAULT_DAILY_REVIEW.count, 1),
+      minAgeDays: pickNumber(src.minAgeDays, DEFAULT_DAILY_REVIEW.minAgeDays, 0),
+      includeTags: pickTags(src.includeTags, []),
+      excludeTags: pickTags(src.excludeTags, []),
+    },
+  ];
+}
+
+/** 当前激活的规则；activeRuleId 失效时退回第一条。 */
+export function getActiveReviewRule(
+  config?: Partial<DailyReviewConfig> | null,
+): DailyReviewRule {
+  const rules = getReviewRules(config);
+  const wanted =
+    config && typeof config.activeRuleId === "string" ? config.activeRuleId : "";
+  return rules.find((rule) => rule.id === wanted) ?? rules[0];
+}
+
+/** 按某条规则抽卡时要用的配置：顶层字段换成这条规则的，其余原样保留。 */
+export function reviewConfigForRule(
+  config: DailyReviewConfig,
+  rule: DailyReviewRule,
+): DailyReviewConfig {
+  return {
+    ...config,
+    count: rule.count,
+    minAgeDays: rule.minAgeDays,
+    includeTags: [...rule.includeTags],
+    excludeTags: [...rule.excludeTags],
+  };
+}
+
+/** 写回规则列表，并把顶层字段同步成激活规则的值；至少保留一条规则。 */
+export function withReviewRules(
+  config: DailyReviewConfig,
+  rules: DailyReviewRule[],
+  activeRuleId?: string,
+): DailyReviewConfig {
+  const next = withReviewRulesInner(rules, activeRuleId ?? config.activeRuleId);
+  return {
+    ...config,
+    rules: next.rules,
+    activeRuleId: next.activeRuleId,
+    count: next.rule.count,
+    minAgeDays: next.rule.minAgeDays,
+    includeTags: [...next.rule.includeTags],
+    excludeTags: [...next.rule.excludeTags],
+  };
+}
+
+function withReviewRulesInner(
+  rules: DailyReviewRule[],
+  activeRuleId?: string,
+): { rules: DailyReviewRule[]; activeRuleId: string; rule: DailyReviewRule } {
+  const normalized = normalizeReviewRules(rules) ?? [];
+  const fallback = getReviewRules(null)[0];
+  const list = normalized.length > 0 ? normalized : [fallback];
+  const wanted = typeof activeRuleId === "string" ? activeRuleId : "";
+  const rule = list.find((item) => item.id === wanted) ?? list[0];
+  return { rules: list, activeRuleId: rule.id, rule };
 }
 
 /** 输入框「插入模板」里的一条模板。body 里的占位符在插入时展开成纯 Markdown。 */

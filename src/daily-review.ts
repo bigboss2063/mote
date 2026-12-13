@@ -1,20 +1,29 @@
 // ================= 沉浸式每日回顾 =================
 // 每天抽一批「足够旧」的笔记，逐张翻看：追记、改标签、收藏、不再回顾。
-// 抽卡结果只存在 localStorage（一天一换），笔记本身仍然是纯 Markdown。
+// 抽卡结果默认只存在 localStorage（一天一换），笔记本身仍然是纯 Markdown；
+// 传了 syncStore 就改存 `<folder>/_review-state.json`，跟着库同步到其它设备。
 
 import { App, Component, MarkdownRenderer, Notice, setIcon } from "obsidian";
 import {
   DailyReviewConfig,
+  DailyReviewRule,
   DEFAULT_DAILY_REVIEW,
+  DEFAULT_REVIEW_RULE_ID,
+  getActiveReviewRule,
+  getReviewRules,
   Memo,
   MemoriaSettings,
   RESERVED_TAGS,
+  reviewConfigForRule,
+  withReviewRules,
 } from "./types";
 import { fmtDate, stripMemoTags } from "./parser";
 import { extractImages, openLightbox, renderImageGrid } from "./image-grid";
 import { pickSmartReview } from "./smart-review";
 import { addTagToContent, removeTagInContent } from "./tag-governance";
 import { t } from "./i18n";
+import { DECK_STORAGE_KEY } from "./review-sync";
+import type { ReviewSyncStore } from "./review-sync";
 
 /** 抽卡结果持久化用；测试里传内存实现。 */
 export interface ReviewStorage {
@@ -29,7 +38,7 @@ export interface DailyReviewDeck {
   reviewedFiles: string[];
 }
 
-const DECK_KEY = "mote:daily-review:v1";
+const DECK_KEY = DECK_STORAGE_KEY;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const COUNT_OPTIONS = [3, 5, 8, 10];
 const MIN_AGE_OPTIONS = [0, 7, 14, 30, 90, 365];
@@ -37,9 +46,15 @@ const TAG_NAME_RE =
   /^[A-Za-z0-9_\-\u4e00-\u9fff]+(?:\/[A-Za-z0-9_\-\u4e00-\u9fff]+)*$/;
 const NUMERIC_TAG_RE = /^\d+$/;
 
-/** 多库并存时每个库各存一副牌；没传 vaultKey 就是老 key，保持兼容。 */
-function deckStorageKey(vaultKey?: string): string {
-  return vaultKey ? `${DECK_KEY}:${vaultKey}` : DECK_KEY;
+/**
+ * 多库并存时每个库各存一副牌；没传 vaultKey 就是老 key，保持兼容。
+ * 多规则时每条规则再各存一副；默认规则沿用老 key，老用户今天的牌不会丢。
+ */
+function deckStorageKey(vaultKey?: string, ruleId?: string): string {
+  const base = vaultKey ? `${DECK_KEY}:${vaultKey}` : DECK_KEY;
+  return ruleId && ruleId !== DEFAULT_REVIEW_RULE_ID
+    ? `${base}:rule:${ruleId}`
+    : base;
 }
 
 function defaultStorage(): ReviewStorage {
@@ -127,10 +142,11 @@ export function filterReviewCandidates(
 
 function readDeck(
   storage: ReviewStorage,
-  vaultKey?: string
+  vaultKey?: string,
+  ruleId?: string
 ): DailyReviewDeck | null {
   try {
-    const raw = storage.getItem(deckStorageKey(vaultKey));
+    const raw = storage.getItem(deckStorageKey(vaultKey, ruleId));
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return null;
@@ -151,10 +167,11 @@ function readDeck(
 function writeDeck(
   storage: ReviewStorage,
   deck: DailyReviewDeck,
-  vaultKey?: string
+  vaultKey?: string,
+  ruleId?: string
 ): void {
   try {
-    storage.setItem(deckStorageKey(vaultKey), JSON.stringify(deck));
+    storage.setItem(deckStorageKey(vaultKey, ruleId), JSON.stringify(deck));
   } catch {
     // 同 defaultStorage：写不进去也不影响本次会话。
   }
@@ -163,9 +180,10 @@ function writeDeck(
 /** 当前存储里的抽卡结果（没有就是 null），不产生副作用。 */
 export function readDailyDeck(
   storage?: ReviewStorage,
-  vaultKey?: string
+  vaultKey?: string,
+  ruleId?: string
 ): DailyReviewDeck | null {
-  return readDeck(resolveStorage(storage), vaultKey);
+  return readDeck(resolveStorage(storage), vaultKey, ruleId);
 }
 
 function shuffle<T>(items: T[]): T[] {
@@ -182,11 +200,24 @@ function pickFrom(
   count: number,
   enableSmartReview: boolean,
   todayStr: string,
-  todayMemos: Memo[]
+  todayMemos: Memo[],
+  syncStore?: ReviewSyncStore
 ): Memo[] {
   if (pool.length === 0 || count <= 0) return [];
   if (enableSmartReview) {
-    return pickSmartReview(pool, { count, todayStr, todayMemos });
+    return pickSmartReview(pool, {
+      count,
+      todayStr,
+      todayMemos,
+      ...(syncStore
+        ? {
+            recentShown: syncStore.getRecentShown(),
+            onRecordShown: (files: string[]) => {
+              syncStore.recordRecentShown(files);
+            },
+          }
+        : {}),
+    });
   }
   return shuffle(pool).slice(0, count);
 }
@@ -201,7 +232,9 @@ export function getOrCreateDailyDeck(
   todayStr: string,
   enableSmartReview: boolean,
   storage?: ReviewStorage,
-  vaultKey?: string
+  vaultKey?: string,
+  ruleId?: string,
+  syncStore?: ReviewSyncStore
 ): DailyReviewDeck {
   const store = resolveStorage(storage);
   // 启动时笔记还没加载完：绝不能把「空牌组」写进存储，否则今天就锁死了。
@@ -211,7 +244,7 @@ export function getOrCreateDailyDeck(
 
   const candidates = filterReviewCandidates(allMemos, config, todayStr);
   const eligible = new Set(candidates.map((memo) => memo.file));
-  const stored = readDeck(store, vaultKey);
+  const stored = readDeck(store, vaultKey, ruleId);
 
   if (stored && stored.date === todayStr) {
     const files = stored.files.filter((file) => eligible.has(file));
@@ -226,7 +259,7 @@ export function getOrCreateDailyDeck(
         files.length !== stored.files.length ||
         reviewedFiles.length !== stored.reviewedFiles.length
       ) {
-        writeDeck(store, deck, vaultKey);
+        writeDeck(store, deck, vaultKey, ruleId);
       }
       return deck;
     }
@@ -240,11 +273,12 @@ export function getOrCreateDailyDeck(
       Math.max(0, Math.floor(config.count ?? 0)),
       enableSmartReview,
       todayStr,
-      todayMemos
+      todayMemos,
+      syncStore
     ).map((memo) => memo.file),
     reviewedFiles: [],
   };
-  writeDeck(store, deck, vaultKey);
+  writeDeck(store, deck, vaultKey, ruleId);
   return deck;
 }
 
@@ -255,20 +289,29 @@ export function rerollDailyDeck(
   todayStr: string,
   enableSmartReview: boolean,
   storage?: ReviewStorage,
-  vaultKey?: string
+  vaultKey?: string,
+  ruleId?: string,
+  syncStore?: ReviewSyncStore
 ): DailyReviewDeck {
   const store = resolveStorage(storage);
   const candidates = filterReviewCandidates(allMemos, config, todayStr);
   const count = Math.max(0, Math.floor(config.count ?? 0));
   const todayMemos = allMemos.filter((memo) => memo.date === todayStr);
-  const stored = readDeck(store, vaultKey);
+  const stored = readDeck(store, vaultKey, ruleId);
   const current = new Set<string>(
     stored ? [...stored.files, ...stored.reviewedFiles] : []
   );
   const fresh = candidates.filter((memo) => !current.has(memo.file));
   const seen = candidates.filter((memo) => current.has(memo.file));
 
-  let picked = pickFrom(fresh, count, enableSmartReview, todayStr, todayMemos);
+  let picked = pickFrom(
+    fresh,
+    count,
+    enableSmartReview,
+    todayStr,
+    todayMemos,
+    syncStore
+  );
   if (picked.length < count) {
     picked = [
       ...picked,
@@ -277,7 +320,8 @@ export function rerollDailyDeck(
         count - picked.length,
         enableSmartReview,
         todayStr,
-        todayMemos
+        todayMemos,
+        syncStore
       ),
     ];
   }
@@ -287,7 +331,7 @@ export function rerollDailyDeck(
     files: picked.map((memo) => memo.file),
     reviewedFiles: [],
   };
-  writeDeck(store, deck, vaultKey);
+  writeDeck(store, deck, vaultKey, ruleId);
   return deck;
 }
 
@@ -296,10 +340,11 @@ export function markCardReviewed(
   file: string,
   todayStr: string,
   storage?: ReviewStorage,
-  vaultKey?: string
+  vaultKey?: string,
+  ruleId?: string
 ): DailyReviewDeck | null {
   const store = resolveStorage(storage);
-  const stored = readDeck(store, vaultKey);
+  const stored = readDeck(store, vaultKey, ruleId);
   if (!stored || stored.date !== todayStr) return null;
   if (!stored.files.includes(file) || stored.reviewedFiles.includes(file)) {
     return stored;
@@ -309,7 +354,7 @@ export function markCardReviewed(
     files: [...stored.files],
     reviewedFiles: [...stored.reviewedFiles, file],
   };
-  writeDeck(store, deck, vaultKey);
+  writeDeck(store, deck, vaultKey, ruleId);
   return deck;
 }
 
@@ -320,7 +365,9 @@ export function getRemainingReviewCount(
   todayStr: string,
   enableSmartReview: boolean,
   storage?: ReviewStorage,
-  vaultKey?: string
+  vaultKey?: string,
+  ruleId?: string,
+  syncStore?: ReviewSyncStore
 ): number {
   const store = resolveStorage(storage);
   const deck = getOrCreateDailyDeck(
@@ -329,10 +376,62 @@ export function getRemainingReviewCount(
     todayStr,
     enableSmartReview,
     store,
-    vaultKey
+    vaultKey,
+    ruleId,
+    syncStore
   );
   const reviewed = new Set(deck.reviewedFiles);
   return deck.files.filter((file) => !reviewed.has(file)).length;
+}
+
+/** 某条规则今天还剩几张没看。 */
+export function getRuleRemainingCount(
+  allMemos: Memo[],
+  config: DailyReviewConfig,
+  rule: DailyReviewRule,
+  todayStr: string,
+  enableSmartReview: boolean,
+  storage?: ReviewStorage,
+  vaultKey?: string,
+  syncStore?: ReviewSyncStore
+): number {
+  return getRemainingReviewCount(
+    allMemos,
+    reviewConfigForRule(config, rule),
+    todayStr,
+    enableSmartReview,
+    syncStore ? syncStore.asReviewStorage(rule.id) : storage,
+    vaultKey,
+    rule.id,
+    syncStore
+  );
+}
+
+/** 所有规则今天还剩几张没看（侧栏角标用）。 */
+export function getTotalRemainingReviewCount(
+  allMemos: Memo[],
+  config: DailyReviewConfig,
+  todayStr: string,
+  enableSmartReview: boolean,
+  storage?: ReviewStorage,
+  vaultKey?: string,
+  syncStore?: ReviewSyncStore
+): number {
+  return getReviewRules(config).reduce(
+    (sum, rule) =>
+      sum +
+      getRuleRemainingCount(
+        allMemos,
+        config,
+        rule,
+        todayStr,
+        enableSmartReview,
+        storage,
+        vaultKey,
+        syncStore
+      ),
+    0
+  );
 }
 
 /** 「不再回顾」后把卡片从今天的牌组里摘掉。 */
@@ -340,16 +439,17 @@ function removeFromDeck(
   file: string,
   todayStr: string,
   storage: ReviewStorage,
-  vaultKey?: string
+  vaultKey?: string,
+  ruleId?: string
 ): DailyReviewDeck | null {
-  const stored = readDeck(storage, vaultKey);
+  const stored = readDeck(storage, vaultKey, ruleId);
   if (!stored || stored.date !== todayStr) return null;
   const deck: DailyReviewDeck = {
     date: stored.date,
     files: stored.files.filter((item) => item !== file),
     reviewedFiles: stored.reviewedFiles.filter((item) => item !== file),
   };
-  writeDeck(storage, deck, vaultKey);
+  writeDeck(storage, deck, vaultKey, ruleId);
   return deck;
 }
 
@@ -367,6 +467,11 @@ export function withArchivedFile(
     : [...archived, file];
   return { ...config, archivedFiles: nextArchived };
 }
+
+export {
+  shouldShowDailyReviewReminder,
+  markDailyReviewReminded,
+} from "./review-sync";
 
 // ================= 弹窗 UI =================
 
@@ -393,6 +498,8 @@ export interface DailyReviewModalDeps {
   onStoreChange?: (cb: () => void) => () => void;
   /** 渲染完成后补齐内部链接 / 宽表格 / 任务勾选框等增强。 */
   enhanceCardBody?: (bodyEl: HTMLElement, memo: Memo, comp: Component) => void;
+  /** 传入后牌组 / 忽略名单 / recentShown 改存库里的 `_review-state.json`。 */
+  syncStore?: ReviewSyncStore;
 }
 
 function formatAge(days: number): string {
@@ -438,18 +545,49 @@ export function openDailyReviewModal(
   const settings = deps.settings;
   const storage = defaultStorage();
   const vaultKey = deps.vaultKey;
+  const syncStore = deps.syncStore;
   const todayStr = fmtDate(new Date());
 
-  const config = (): DailyReviewConfig =>
+  /** 用户设置里的原始配置（可能还没有 rules）。 */
+  const rawConfig = (): DailyReviewConfig =>
     settings.dailyReview ?? DEFAULT_DAILY_REVIEW;
+
+  const rules = (): DailyReviewRule[] => getReviewRules(rawConfig());
+
+  const activeRule = (): DailyReviewRule => getActiveReviewRule(rawConfig());
+
+  const ruleId = (): string => activeRule().id;
+
+  /** 当前激活规则实际用来抽卡的配置：规则字段 + 本地与同步的忽略名单并集。 */
+  const config = (): DailyReviewConfig => {
+    const scoped = reviewConfigForRule(rawConfig(), activeRule());
+    if (!syncStore) return scoped;
+    return {
+      ...scoped,
+      archivedFiles: [
+        ...new Set([
+          ...(scoped.archivedFiles ?? []),
+          ...syncStore.getArchivedFiles(),
+        ]),
+      ],
+    };
+  };
+
+  const storageFor = (id: string): ReviewStorage =>
+    syncStore ? syncStore.asReviewStorage(id) : storage;
+
+  const ruleLabel = (rule: DailyReviewRule): string =>
+    rule.name.trim() || t("dailyReview.defaultRuleName");
 
   let deck = getOrCreateDailyDeck(
     store.getAll(),
     config(),
     todayStr,
     settings.enableSmartReview,
-    storage,
-    vaultKey
+    storageFor(ruleId()),
+    vaultKey,
+    ruleId(),
+    syncStore
   );
   let index = 0;
   let doneDismissed = false;
@@ -499,6 +637,7 @@ export function openDailyReviewModal(
   setIcon(closeBtn, "x");
   const progress = modal.createDiv({ cls: "memoria-review-progress" });
   const progressFill = progress.createDiv({ cls: "memoria-review-progress-fill" });
+  const rulesBar = modal.createDiv({ cls: "memoria-review-rules" });
 
   const settingsPanel = modal.createDiv({ cls: "memoria-review-settings" });
   const stage = modal.createDiv({ cls: "memoria-review-stage" });
@@ -536,8 +675,10 @@ export function openDailyReviewModal(
       config(),
       todayStr,
       settings.enableSmartReview,
-      storage,
-      vaultKey
+      storageFor(ruleId()),
+      vaultKey,
+      ruleId(),
+      syncStore
     );
     if (index > deck.files.length - 1) index = Math.max(0, deck.files.length - 1);
   };
@@ -568,7 +709,13 @@ export function openDailyReviewModal(
   const goNext = (): void => {
     const file = deck.files[index];
     if (!file) return;
-    const updated = markCardReviewed(file, todayStr, storage, vaultKey);
+    const updated = markCardReviewed(
+      file,
+      todayStr,
+      storageFor(ruleId()),
+      vaultKey,
+      ruleId()
+    );
     if (updated) deck = updated;
     resetPanels();
     if (index < deck.files.length - 1) {
@@ -585,8 +732,10 @@ export function openDailyReviewModal(
       config(),
       todayStr,
       settings.enableSmartReview,
-      storage,
-      vaultKey
+      storageFor(ruleId()),
+      vaultKey,
+      ruleId(),
+      syncStore
     );
     index = 0;
     doneDismissed = false;
@@ -615,13 +764,20 @@ export function openDailyReviewModal(
     if (!memo) return;
     busy = true;
     try {
-      settings.dailyReview = withArchivedFile(config(), memo.file);
+      settings.dailyReview = withArchivedFile(rawConfig(), memo.file);
+      syncStore?.addArchivedFile(memo.file);
       try {
         await deps.saveSettings();
       } catch (error) {
         reportError(error);
       }
-      const updated = removeFromDeck(memo.file, todayStr, storage, vaultKey);
+      const updated = removeFromDeck(
+        memo.file,
+        todayStr,
+        storageFor(ruleId()),
+        vaultKey,
+        ruleId()
+      );
       if (updated) deck = updated;
       if (index > deck.files.length - 1) index = Math.max(0, deck.files.length - 1);
       doneDismissed = false;
@@ -718,15 +874,12 @@ export function openDailyReviewModal(
     }
   };
 
-  const applySettings = async (): Promise<void> => {
-    const next: DailyReviewConfig = {
-      ...config(),
-      count: pendingCount,
-      minAgeDays: pendingAge,
-      includeTags: parseTagList(includeInput.value),
-      excludeTags: parseTagList(excludeInput.value),
-    };
-    settings.dailyReview = next;
+  /** 写回规则列表并切到指定规则，然后重新抽牌。 */
+  const persistRules = async (
+    nextRules: DailyReviewRule[],
+    nextActiveId: string
+  ): Promise<void> => {
+    settings.dailyReview = withReviewRules(rawConfig(), nextRules, nextActiveId);
     settingsTouched = false;
     try {
       await deps.saveSettings();
@@ -735,10 +888,83 @@ export function openDailyReviewModal(
     }
     store.notifyChange?.();
     settingsOpen = false;
+    index = 0;
+    doneDismissed = false;
+    resetPanels();
+    syncDeck();
+    render();
+  };
+
+  const applySettings = async (): Promise<void> => {
+    const active = activeRule();
+    const nextRules = rules().map((rule) =>
+      rule.id === active.id
+        ? {
+            ...rule,
+            name: nameInput.value.trim(),
+            count: pendingCount,
+            minAgeDays: pendingAge,
+            includeTags: parseTagList(includeInput.value),
+            excludeTags: parseTagList(excludeInput.value),
+          }
+        : rule
+    );
+    await persistRules(nextRules, active.id);
     doReroll();
   };
 
+  const addRule = (): void => {
+    const current = rules();
+    const id = `rule-${Date.now().toString(36)}-${Math.random()
+      .toString(36)
+      .slice(2, 6)}`;
+    const next: DailyReviewRule = {
+      id,
+      name: t("dailyReview.newRuleDefaultName", { n: current.length + 1 }),
+      count: pendingCount,
+      minAgeDays: pendingAge,
+      includeTags: [],
+      excludeTags: [],
+    };
+    void persistRules([...current, next], id);
+  };
+
+  /** 至少保留一条规则；删掉的规则自己的牌组留在同步状态里，不影响其它规则。 */
+  const deleteRule = (): void => {
+    const current = rules();
+    if (current.length <= 1) return;
+    const active = activeRule();
+    const rest = current.filter((rule) => rule.id !== active.id);
+    void persistRules(rest, rest[0].id);
+  };
+
+  const switchRule = (nextId: string): void => {
+    if (nextId === ruleId()) return;
+    settings.dailyReview = withReviewRules(rawConfig(), rules(), nextId);
+    settingsTouched = false;
+    try {
+      void Promise.resolve(deps.saveSettings()).catch(reportError);
+    } catch (error) {
+      reportError(error);
+    }
+    index = 0;
+    doneDismissed = false;
+    resetPanels();
+    syncDeck();
+    render();
+  };
+
   // ---- 设置面板 ----
+  const nameRow = settingsPanel.createDiv({ cls: "memoria-review-setting-row" });
+  nameRow.createSpan({ cls: "memoria-review-setting-label", text: t("dailyReview.ruleName") });
+  const nameInput = nameRow.createEl("input", {
+    cls: "memoria-dr-input",
+    attr: {
+      type: "text",
+      placeholder: t("dailyReview.ruleNamePlaceholder"),
+      "aria-label": t("dailyReview.ruleName"),
+    },
+  });
   const countRow = settingsPanel.createDiv({ cls: "memoria-review-setting-row" });
   countRow.createSpan({ cls: "memoria-review-setting-label", text: t("dailyReview.count") });
   const countSelect = countRow.createDiv({ cls: "memoria-review-segmented" });
@@ -764,6 +990,19 @@ export function openDailyReviewModal(
       placeholder: t("dailyReview.tagsPlaceholder"),
       "aria-label": t("dailyReview.excludeTags"),
     },
+  });
+  const ruleActionsRow = settingsPanel.createDiv({
+    cls: "memoria-review-setting-row memoria-review-rule-actions",
+  });
+  const addRuleBtn = ruleActionsRow.createEl("button", {
+    cls: "memoria-review-secondary-btn",
+    text: t("dailyReview.addRule"),
+    attr: { type: "button" },
+  });
+  const deleteRuleBtn = ruleActionsRow.createEl("button", {
+    cls: "memoria-review-secondary-btn",
+    text: t("dailyReview.deleteRule"),
+    attr: { type: "button" },
   });
   const applyBtn = settingsPanel.createEl("button", {
     cls: "memoria-review-apply",
@@ -809,8 +1048,43 @@ export function openDailyReviewModal(
       renderSettingsPanel();
     });
     if (!settingsTouched) {
+      nameInput.value = activeRule().name;
       includeInput.value = (current.includeTags ?? []).join(", ");
       excludeInput.value = (current.excludeTags ?? []).join(", ");
+    }
+    deleteRuleBtn.disabled = rules().length <= 1;
+  };
+
+  // ---- 规则切换条 ----
+  /** 只有一条规则时不占位置；多条时每条规则一键切换，并显示各自还剩几张。 */
+  const renderRulesBar = (): void => {
+    rulesBar.empty();
+    const list = rules();
+    rulesBar.style.display = list.length > 1 ? "" : "none";
+    if (list.length <= 1) return;
+    const activeId = ruleId();
+    for (const rule of list) {
+      const btn = rulesBar.createEl("button", {
+        cls: `memoria-review-rule${rule.id === activeId ? " is-active" : ""}`,
+        attr: { type: "button" },
+      });
+      btn.createSpan({ cls: "memoria-review-rule-name", text: ruleLabel(rule) });
+      btn.createSpan({
+        cls: "memoria-review-rule-count",
+        text: String(
+          getRuleRemainingCount(
+            store.getAll(),
+            config(),
+            rule,
+            todayStr,
+            settings.enableSmartReview,
+            storage,
+            vaultKey,
+            syncStore
+          )
+        ),
+      });
+      btn.addEventListener("click", () => switchRule(rule.id));
     }
   };
 
@@ -1110,6 +1384,7 @@ export function openDailyReviewModal(
   function render(): void {
     renderChrome();
     renderSettingsPanel();
+    renderRulesBar();
     if (shouldShowDone()) {
       panels.empty();
       renderDoneStage();
@@ -1217,6 +1492,8 @@ export function openDailyReviewModal(
   applyBtn.addEventListener("click", () => {
     void applySettings();
   });
+  addRuleBtn.addEventListener("click", addRule);
+  deleteRuleBtn.addEventListener("click", deleteRule);
 
   let backdropMouseDown = false;
   backdrop.addEventListener("mousedown", (evt: MouseEvent) => {

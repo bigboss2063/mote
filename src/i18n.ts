@@ -744,6 +744,16 @@ const zhCN: Dict = {
   "dailyReview.doneCount": "已回顾今日全部 {n} 条笔记",
   "dailyReview.reviewAgain": "回看本批",
   "dailyReview.finish": "完成本批",
+  "dailyReview.defaultRuleName": "默认回顾",
+  "dailyReview.ruleName": "规则名称",
+  "dailyReview.ruleNamePlaceholder": "例如：读书摘录、核心原则",
+  "dailyReview.addRule": "新建规则",
+  "dailyReview.deleteRule": "删除规则",
+  "dailyReview.newRuleDefaultName": "规则 {n}",
+  "dailyReview.reminderNotice": "今日还有 {n} 条旧笔记等待回顾，点击开启",
+  "dailyReview.statusBar": "回顾 {n}",
+  "settings.dailyReview.remind.name": "启动时提醒每日回顾",
+  "settings.dailyReview.remind.desc": "打开 Obsidian 时若今日牌组还有未回顾卡片，轻提示一次（跨设备同步，每天最多提醒一次）",
 
   // 写作回响
   "settings.writingEcho.name": "写作时浮现往日笔记",
@@ -1579,6 +1589,16 @@ const enUS: Dict = {
   "dailyReview.doneCount": "Reviewed all {n} notes for today",
   "dailyReview.reviewAgain": "Review again",
   "dailyReview.finish": "Finish batch",
+  "dailyReview.defaultRuleName": "Default review",
+  "dailyReview.ruleName": "Rule name",
+  "dailyReview.ruleNamePlaceholder": "e.g. Reading notes, Principles",
+  "dailyReview.addRule": "New rule",
+  "dailyReview.deleteRule": "Delete rule",
+  "dailyReview.newRuleDefaultName": "Rule {n}",
+  "dailyReview.reminderNotice": "{n} notes waiting for today's review — click to open",
+  "dailyReview.statusBar": "Review {n}",
+  "settings.dailyReview.remind.name": "Remind on startup",
+  "settings.dailyReview.remind.desc": "Show a gentle once-per-day notice on startup when today's review deck has pending cards (synced across devices)",
 
   // Writing echo
   "settings.writingEcho.name": "Surface past notes while writing",
